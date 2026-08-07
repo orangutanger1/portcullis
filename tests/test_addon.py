@@ -1,6 +1,8 @@
 import json
 
 import pytest
+
+from conftest import MATURED
 from mitmproxy.test import taddons, tflow, tutils
 
 from portcullis import librarian
@@ -22,7 +24,7 @@ def addon(store, clock):
 def curated(store, clock):
     clock.set("23:30")
     librarian.add_video(store, VIDEO, "Lecture", "3Blue1Brown", clock=clock)
-    clock.set("10:00")
+    clock.advance(MATURED)
     return store
 
 
@@ -114,7 +116,7 @@ class TestYouTubeGate:
     def test_unlisted_video_is_refused_after_channel_verification_fails(self, store, clock):
         clock.set("23:30")
         librarian.add_collection(store, "channels", "@3blue1brown", clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         with taddons.context():
             addon = Portcullis(store, clock)
             f = flow(path=f"/watch?v={OTHER}")
@@ -127,7 +129,7 @@ class TestYouTubeGate:
     def test_video_from_an_allowlisted_channel_survives_verification(self, store, clock):
         clock.set("23:30")
         librarian.add_collection(store, "channels", "UC_x5XG1OV2P6uZZ5FSM9Ttw", clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         with taddons.context():
             addon = Portcullis(store, clock)
             f = flow(path=f"/watch?v={OTHER}")
@@ -140,7 +142,7 @@ class TestYouTubeGate:
         """A watch page names every recommended video's channel. Only the owner counts."""
         clock.set("23:30")
         librarian.add_collection(store, "channels", "@3blue1brown", clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         with taddons.context():
             addon = Portcullis(store, clock)
             f = flow(path=f"/watch?v={OTHER}")

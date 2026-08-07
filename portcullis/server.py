@@ -48,6 +48,8 @@ _UI = """<!doctype html>
  .rm{background:transparent;color:#8b93a6;border:1px solid #2b3140;padding:.35rem .7rem;
    font-size:.82rem;font-weight:500}
  .empty{color:#8b93a6}
+ li.pending{opacity:.6;border-style:dashed}
+ .wait{color:#f0b849;font-style:normal;font-weight:500}
  .note{margin-top:.6rem;color:#565e70;font-size:.82rem;max-width:56ch}
  .err{color:#e0575b;font-size:.85rem;min-height:1.4em}
  .exit{margin-top:3.5rem;border-top:1px solid #1e2330;padding-top:1.5rem;
@@ -91,11 +93,22 @@ function el(t,c,x){var n=document.createElement(t);if(c)n.className=c;
   if(x!=null)n.textContent=x;return n;}
 function load(){return j('/api/state').then(function(s){S=s;render();});}
 
-function row(thumb,title,sub,onRemove){
+function ago(seconds){
+  var h=Math.floor(seconds/3600), m=Math.floor((seconds%3600)/60);
+  return h?(h+'h '+m+'m'):(m+'m');
+}
+function row(thumb,title,sub,item,onRemove){
   var li=el('li');
+  if(item&&item.pending) li.className='pending';
   if(thumb){var i=new Image();i.src=thumb;i.loading='lazy';li.appendChild(i);}
   var t=el('div','t');t.appendChild(el('b',null,title));
-  t.appendChild(el('span',null,sub));li.appendChild(t);
+  var s=el('span',null,sub);
+  if(item&&item.pending){
+    s.appendChild(document.createTextNode(' \u00b7 '));
+    var w=el('em','wait','unlocks in '+ago(item.unlocks_in));
+    s.appendChild(w);
+  }
+  t.appendChild(s);li.appendChild(t);
   var b=el('button','rm','Remove');b.onclick=onRemove;li.appendChild(b);
   return li;
 }
@@ -110,7 +123,8 @@ function render(){
     S.focus ? ('Gate is down \u2014 opens at '+(S.open_at||'?')) : 'Off hours \u2014 gate is up';
   document.getElementById('lockednote').textContent = S.focus
     ? 'The library is locked while the gate is down. You can still remove things.'
-    : 'The gate is up. Curate now \u2014 this is the only time you can add to the library.';
+    : 'The gate is up. Curate now \u2014 anything you add waits '+(S.delay_hours||24)
+      +'h before it will play.';
   ['video','playlist','channel'].forEach(function(k){
     document.getElementById(k).disabled=S.focus;});
   [].forEach.call(document.querySelectorAll('button.add'),function(b){b.disabled=S.focus;});
@@ -118,15 +132,16 @@ function render(){
 
   fill(document.getElementById('videos'), S.videos.map(function(v){
     return row('https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg', v.title||v.id,
-      v.channel||v.id, function(){j('/api/library/remove',{id:v.id}).then(load);});
+      v.channel||v.id, v,
+      function(){j('/api/library/remove',{id:v.id}).then(load);});
   }));
   fill(document.getElementById('playlists'), S.playlists.map(function(p){
     return row(null, p.id, p.videos+' videos'+(p.refreshed?' \u00b7 resolved '+p.refreshed.slice(0,10):''),
-      function(){j('/api/collection/remove',{kind:'playlists',value:p.id}).then(load);});
+      p, function(){j('/api/collection/remove',{kind:'playlists',value:p.id}).then(load);});
   }));
   fill(document.getElementById('channels'), S.channels.map(function(c){
-    return row(null, '@'+c, 'entire channel',
-      function(){j('/api/collection/remove',{kind:'channels',value:c}).then(load);});
+    return row(null, '@'+c.id, 'entire channel', c,
+      function(){j('/api/collection/remove',{kind:'channels',value:c.id}).then(load);});
   }));
   renderExit();
 }

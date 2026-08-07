@@ -4,12 +4,17 @@ import datetime as dt
 import json
 
 import pytest
+
+from conftest import MATURED
 from mitmproxy.test import taddons, tflow, tutils
 
 from portcullis import librarian, youtube_api
 from portcullis.addon import Portcullis
 from portcullis.config import DEFAULT_RULES, write_json
 from portcullis.rules import Library, Ruleset, extract_playlist_id
+
+#: Any moment far past every stamp, for entries parsed without one.
+NOW = dt.datetime(2030, 1, 1)
 
 VIDEO = "dQw4w9WgXcQ"
 MEMBER = "aBcDeFgHiJk"
@@ -52,14 +57,14 @@ class TestPlaylistIdExtraction:
 class TestLibraryExpansion:
     def test_expanded_members_are_playable(self):
         library = Library.parse({"playlists": [PLAYLIST], "playlist_videos": {PLAYLIST: [MEMBER]}})
-        assert library.allows_video(MEMBER)
-        assert not library.allows_video(STRANGER)
+        assert library.allows_video(MEMBER, NOW)
+        assert not library.allows_video(STRANGER, NOW)
 
     def test_expansion_is_kept_separate_from_directly_added_videos(self):
         library = Library.parse({"videos": [VIDEO], "playlist_videos": {PLAYLIST: [MEMBER]}})
         assert library.videos == frozenset({VIDEO})
         assert library.playlist_videos == frozenset({MEMBER})
-        assert library.allows_video(VIDEO) and library.allows_video(MEMBER)
+        assert library.allows_video(VIDEO, NOW) and library.allows_video(MEMBER, NOW)
 
     def test_junk_in_the_expansion_is_discarded(self):
         library = Library.parse(
@@ -109,7 +114,10 @@ class TestAddingPlaylists:
         clock.set("23:30")
         result = librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
         assert result["videos"] == 2
-        assert store.ruleset().library.allows_video(MEMBER)
+        assert store.ruleset().library.knows_video(MEMBER)
+        assert not store.ruleset().library.allows_video(MEMBER, clock()), "still maturing"
+        clock.advance(MATURED)
+        assert store.ruleset().library.allows_video(MEMBER, clock())
 
     def test_accepts_a_playlist_url(self, store, clock, stub_fetch):
         clock.set("23:30")
@@ -153,7 +161,8 @@ class TestRefresh:
         librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
         monkeypatch.setattr(youtube_api, "fetch_playlist_videos", lambda pid: [MEMBER, STRANGER])
         librarian.refresh_playlists(store, clock)
-        assert store.ruleset().library.allows_video(STRANGER)
+        clock.advance(MATURED)
+        assert store.ruleset().library.allows_video(STRANGER, clock())
 
     def test_is_refused_during_focus(self, store, clock, stub_fetch):
         clock.set("10:00")
@@ -171,7 +180,7 @@ class TestRefresh:
         monkeypatch.setattr(youtube_api, "fetch_playlist_videos", broken)
         result = librarian.refresh_playlists(store, clock)
         assert "failed" in str(result["playlists"][PLAYLIST])
-        assert store.ruleset().library.allows_video(MEMBER), "kept the last good expansion"
+        assert store.ruleset().library.knows_video(MEMBER), "kept the last good expansion"
 
 
 class TestPlayerGateWithPlaylists:
@@ -193,7 +202,7 @@ class TestPlayerGateWithPlaylists:
     def curated(self, store, clock, stub_fetch):
         clock.set("23:30")
         librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         return store
 
     def test_playlist_member_plays(self, curated, clock):
@@ -234,7 +243,7 @@ class TestChannelPass:
     def test_pass_is_granted_after_the_channel_checks_out(self, store, clock):
         clock.set("23:30")
         librarian.add_collection(store, "channels", "UC_x5XG1OV2P6uZZ5FSM9Ttw", clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         with taddons.context():
             addon = Portcullis(store, clock)
             flow = self._watch(addon, STRANGER)
@@ -250,7 +259,7 @@ class TestChannelPass:
     def test_no_pass_when_the_channel_does_not_check_out(self, store, clock):
         clock.set("23:30")
         librarian.add_collection(store, "channels", "@someone", clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         with taddons.context():
             addon = Portcullis(store, clock)
             flow = self._watch(addon, STRANGER)
@@ -263,7 +272,7 @@ class TestChannelPass:
     def test_a_pass_expires(self, store, clock, stub_fetch):
         clock.set("23:30")
         librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         with taddons.context():
             addon = Portcullis(store, clock)
             addon._grant_pass(STRANGER)

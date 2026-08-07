@@ -236,12 +236,18 @@ class Library:
     video ids it contains. Matching on ids rather than on the ``list=`` query
     parameter is what makes a playlist survive autoplay and in-page navigation,
     neither of which reliably carries the playlist through to the player API.
+
+    ``eligible_at`` holds the moment each entry becomes watchable. Curation
+    happens in the evening, when judgement is at its worst, so an entry added
+    tonight does not unlock until the delay has passed. An entry with no stamp
+    is treated as mature: that covers everything added before this rule existed.
     """
 
     videos: frozenset[str] = frozenset()
     playlists: frozenset[str] = frozenset()
     channels: frozenset[str] = frozenset()
     playlist_videos: frozenset[str] = frozenset()
+    eligible_at: dict[str, dt.datetime] = field(default_factory=dict)
 
     @classmethod
     def parse(cls, raw: dict | None) -> "Library":
@@ -255,6 +261,12 @@ class Library:
                 expanded.update(
                     v for v in (str(x).strip() for x in ids or ()) if _VIDEO_ID.match(v)
                 )
+        eligible: dict[str, dt.datetime] = {}
+        for key, when in (raw.get("eligible") or {}).items():
+            try:
+                eligible[str(key)] = dt.datetime.fromisoformat(str(when))
+            except (TypeError, ValueError):
+                continue
         return cls(
             videos=frozenset(
                 v for v in (str(x).strip() for x in raw.get("videos", ())) if _VIDEO_ID.match(v)
@@ -266,6 +278,7 @@ class Library:
                 c.lower() for c in (str(x).strip() for x in raw.get("channels", ())) if c
             ),
             playlist_videos=frozenset(expanded),
+            eligible_at=eligible,
         )
 
     def to_dict(self) -> dict:
@@ -275,13 +288,39 @@ class Library:
             "channels": sorted(self.channels),
         }
 
-    def allows_video(self, video_id: str) -> bool:
+    # -- maturation ---------------------------------------------------- #
+
+    def unlocks_at(self, key: str) -> dt.datetime | None:
+        """When ``key`` becomes watchable, or ``None`` if it already is."""
+        return self.eligible_at.get(key)
+
+    def _mature(self, key: str, now: dt.datetime) -> bool:
+        when = self.eligible_at.get(key)
+        return when is None or now >= when
+
+    def knows_video(self, video_id: str) -> bool:
+        """In the library, whether or not it has matured yet."""
         return video_id in self.videos or video_id in self.playlist_videos
 
-    def has_channel(self, token: str) -> bool:
-        return (token or "").strip().lower().lstrip("@") in {
-            c.lstrip("@") for c in self.channels
-        }
+    def allows_video(self, video_id: str, now: dt.datetime) -> bool:
+        return self.knows_video(video_id) and self._mature(video_id, now)
+
+    def allows_playlist(self, playlist_id: str, now: dt.datetime) -> bool:
+        return playlist_id in self.playlists and self._mature(playlist_id, now)
+
+    def _channel_key(self, token: str) -> str | None:
+        token = (token or "").strip().lower().lstrip("@")
+        for channel in self.channels:
+            if channel.lstrip("@") == token:
+                return channel
+        return None
+
+    def knows_channel(self, token: str) -> bool:
+        return self._channel_key(token) is not None
+
+    def has_channel(self, token: str, now: dt.datetime) -> bool:
+        key = self._channel_key(token)
+        return key is not None and self._mature(key, now)
 
 
 @dataclass(frozen=True)
@@ -348,6 +387,22 @@ def extract_playlist_id(value: str) -> str | None:
     return None
 
 
+def _pending(library: Library, key: str, now: dt.datetime, what: str, inject: bool) -> Decision:
+    """Refusal message for something in the library that has not matured."""
+    when = library.unlocks_at(key)
+    if when is None:
+        return Decision("block", f"That {what} is not in your library.", inject=inject)
+    delta = when - now
+    hours = int(delta.total_seconds() // 3600)
+    remaining = f"{hours}h" if hours else f"{int(delta.total_seconds() // 60)}m"
+    return Decision(
+        "block",
+        f"You added that {what} recently. It unlocks in {remaining}, "
+        f"at {when.strftime('%a %H:%M')}.",
+        inject=inject,
+    )
+
+
 def youtube_decision(
     host: str,
     path: str,
@@ -356,6 +411,7 @@ def youtube_decision(
     focus: bool,
     policy: YouTubePolicy,
     library: Library,
+    now: dt.datetime,
 ) -> Decision:
     """Decide what to do with a request to a YouTube property."""
     path = path or "/"
@@ -379,11 +435,13 @@ def youtube_decision(
         video_id = extract_video_id(host, path, query)
         if video_id is None:
             return Decision("block", "That video link could not be read.", inject=inject)
-        if library.allows_video(video_id):
+        if library.allows_video(video_id, now):
             return Decision("allow", "in library", inject=inject)
         playlists = parse_qs(query).get("list") or []
-        if playlists and playlists[0] in library.playlists:
+        if playlists and library.allows_playlist(playlists[0], now):
             return Decision("allow", "in an allowed playlist", inject=inject)
+        if library.knows_video(video_id):
+            return _pending(library, video_id, now, "video", inject)
         return Decision(
             "block",
             "That video is not in your library.",
@@ -393,14 +451,19 @@ def youtube_decision(
 
     if normalize_host(host).endswith("youtu.be"):
         video_id = extract_video_id(host, path, query)
-        if video_id and library.allows_video(video_id):
+        if video_id and library.allows_video(video_id, now):
             return Decision("allow", "in library", inject=inject)
+        if video_id and library.knows_video(video_id):
+            return _pending(library, video_id, now, "video", inject)
         return Decision("block", "That video is not in your library.", inject=inject)
 
     if path in ("/playlist", "/playlist/"):
         playlists = parse_qs(query).get("list") or []
-        if playlists and playlists[0] in library.playlists:
+        requested = playlists[0] if playlists else ""
+        if library.allows_playlist(requested, now):
             return Decision("allow", "in library", inject=inject)
+        if requested in library.playlists:
+            return _pending(library, requested, now, "playlist", inject)
         return Decision("block", "That playlist is not in your library.", inject=inject)
 
     if path in ("/results", "/results/"):
@@ -413,18 +476,21 @@ def youtube_decision(
             return Decision("allow", "subscriptions", inject=inject)
         return Decision("block", "Your subscription feed is a feed too.", inject=inject)
 
+    channel_token = None
     if path.startswith("/@"):
-        handle = path[1:].split("/")[0]
-        if library.has_channel(handle):
+        channel_token = path[1:].split("/")[0]
+    else:
+        for prefix in _YT_CHANNEL_PREFIXES:
+            if path.startswith(prefix):
+                channel_token = path[len(prefix) :].split("/")[0]
+                break
+    if channel_token is not None:
+        if library.has_channel(channel_token, now):
             return Decision("allow", "allowed channel", inject=inject)
+        if library.knows_channel(channel_token):
+            key = library._channel_key(channel_token) or channel_token
+            return _pending(library, key, now, "channel", inject)
         return Decision("block", "That channel is not in your library.", inject=inject)
-
-    for prefix in _YT_CHANNEL_PREFIXES:
-        if path.startswith(prefix):
-            token = path[len(prefix) :].split("/")[0]
-            if library.has_channel(token):
-                return Decision("allow", "allowed channel", inject=inject)
-            return Decision("block", "That channel is not in your library.", inject=inject)
 
     if path.rstrip("/") in [p.rstrip("/") for p in _YT_FEED_PATHS] or path == "/":
         return Decision("block", "The YouTube home feed is closed.", inject=inject)
@@ -487,7 +553,8 @@ class Ruleset:
         focus = self.is_focus(now)
         if zone == "gray":
             return youtube_decision(
-                host, path, query, focus=focus, policy=self.youtube, library=self.library
+                host, path, query, focus=focus, policy=self.youtube,
+                library=self.library, now=now,
             )
         if zone == "blocked":
             if not focus:

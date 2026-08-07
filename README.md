@@ -20,6 +20,7 @@ Portcullis moves enforcement out of the browser and removes the off switch.
   local proxy. If that proxy is not running, those domains do not load at all.
   Shutting Portcullis down does not free YouTube; it breaks it.
 - **No instant uninstall.** Removal is a request with a 48-hour timer on it.
+- **Nothing you add tonight plays tomorrow.** New library entries wait 24 hours.
 - **YouTube still works for what you actually wanted it for.** The home feed,
   Shorts, sidebar recommendations and end screens are gone permanently. During
   focus hours only videos, playlists and channels you curated in advance play.
@@ -105,11 +106,16 @@ posted *and everything it posts in future*, so prefer playlists where you can.
 Ownership is checked against the video's actual owner, not against the channels
 named in the sidebar.
 
-**The library can only be extended while the gate is up.** Curate in the evening,
-consume during the day. Removing entries is always allowed — shrinking an
-allowlist is never a bypass. During focus hours the YouTube homepage is replaced
-by your library, so the default landing page becomes what you chose rather than
-what YouTube chose.
+**The library can only be extended while the gate is up, and new entries wait 24
+hours before they will play.** Curation happens in the evening, when judgement is
+at its worst; without the delay the allowlist would just move the impulse a few
+hours earlier. A video queued tonight is watchable the morning after next, and
+the block page tells you exactly when. Refreshing a playlist starts the wait only
+for genuinely new lectures, so a course you have been following does not reset.
+
+Removing entries is always allowed — shrinking an allowlist is never a bypass.
+During focus hours the YouTube homepage is replaced by your library, so the
+default landing page becomes what you chose rather than what YouTube chose.
 
 ## Configuration
 
@@ -125,6 +131,7 @@ within five seconds; no restart needed.
   "blocked_domains": ["tiktok.com", "reddit.com", "..."],
   "gray_domains": ["youtube.com", "youtu.be"],
   "decommission_delay_hours": 48,
+  "library_delay_hours": 24,
   "youtube": {
     "kill_home_feed": true,
     "kill_shorts": true,
@@ -205,6 +212,37 @@ impulse — and by the time you have found an admin terminal, the impulse is ove
 binding rather than merely expensive, a second person is the only mechanism that
 survives you having a bad day. Everything else is you negotiating with yourself.
 
+### If you know the admin password
+
+Then the standard-user account buys you almost nothing, and you should know that
+rather than believe otherwise. Roughly what each arrangement costs you at 2pm:
+
+| Where the password lives | Cost to bypass |
+| --- | --- |
+| Memorised | ~1 minute. Portcullis is a reminder, not a gate. |
+| In your password manager | ~2 minutes. Same thing with extra steps. |
+| On paper, in the room | ~3 minutes. |
+| On paper, somewhere you must physically travel to | hours, and you will not go |
+| Held by another person | binding, until you ask them |
+
+Only the bottom two rows change behaviour, and both work by putting *distance*
+between you and the credential — not secrecy, distance. A random password you
+generated and can retrieve in ten seconds is the same as no password.
+
+The important thing this design already gives you: **you do not need admin to
+leave.** `decommission` handles a genuine change of mind, on a 48-hour timer, from
+your ordinary account. So the sealed envelope only ever needs opening for
+unrelated administration, which is rare — and if you are reaching for it at 2pm on
+a Tuesday, that is the signal, not an inconvenience.
+
+Two honest limits at the top of this ladder. Anyone with a Windows installation
+USB can reset a local account password offline in about twenty minutes, so even
+"another person holds it" is defeatable by someone who knows that trick — unless
+the drive is encrypted with BitLocker, which blocks offline SAM editing. And if
+you do enable BitLocker, store the recovery key somewhere you will not lose it;
+the failure mode there is losing the machine, not losing an argument with
+yourself.
+
 ## What this does not do
 
 It does not stop an administrator who has decided, calmly and deliberately, to
@@ -223,7 +261,7 @@ mechanism.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest              # 194 tests
+.venv/bin/python -m pytest              # 217 tests
 PORTCULLIS_HOME=/tmp/pc .venv/bin/python -m portcullis --verbose --no-enforce
 ```
 

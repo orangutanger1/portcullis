@@ -1,5 +1,7 @@
 import pytest
 
+from conftest import MATURED
+
 from portcullis import librarian
 from portcullis.librarian import Refused
 
@@ -39,7 +41,7 @@ class TestAddingOutsideFocus:
     def test_takes_effect_for_the_next_focus_period(self, store, clock):
         clock.set("23:30")
         librarian.add_video(store, VIDEO, clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         assert VIDEO in store.ruleset().library.videos
 
     def test_is_idempotent(self, store, clock):
@@ -56,7 +58,7 @@ class TestAddingOutsideFocus:
     def test_normalizes_channel_handles(self, store, clock):
         clock.set("23:30")
         librarian.add_collection(store, "channels", "@Veritasium", clock=clock)
-        assert store.ruleset().library.has_channel("veritasium")
+        assert store.ruleset().library.knows_channel("veritasium")
 
     def test_rejects_malformed_channels(self, store, clock):
         clock.set("23:30")
@@ -70,7 +72,7 @@ class TestRemoval:
     def test_works_during_focus_hours(self, store, clock):
         clock.set("23:30")
         librarian.add_video(store, VIDEO, clock=clock)
-        clock.set("10:00")
+        clock.advance(MATURED)
         librarian.remove_video(store, VIDEO, clock=clock)
         assert store.ruleset().library.videos == frozenset()
 
@@ -87,7 +89,7 @@ class TestRemoval:
 
 class TestState:
     def test_reports_the_gate(self, store, clock):
-        clock.set("10:00")
+        clock.advance(MATURED)
         state = librarian.state(store, clock)
         assert state["focus"] and state["locked"] and state["open_at"] == "23:00"
 

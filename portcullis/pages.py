@@ -142,6 +142,8 @@ ytd-browse[page-subtype="subscriptions"] #portcullis-shelf { display: block; }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 #portcullis-shelf .pc-meta { font: 400 12px/1.4 Roboto, system-ui, sans-serif;
   color: var(--yt-spec-text-secondary, #aaa); margin-top: 4px; }
+#portcullis-shelf a.pc-pending { opacity: .45; }
+#portcullis-shelf a.pc-pending .pc-meta { color: #f0b849; }
 #portcullis-shelf .pc-empty { padding: 0 16px; color: var(--yt-spec-text-secondary, #aaa);
   font: 400 14px/1.6 Roboto, system-ui, sans-serif; max-width: 46ch; }
 #portcullis-add { font: 500 14px/1 Roboto, system-ui, sans-serif; cursor: pointer;
@@ -211,12 +213,15 @@ _JS = r"""
     state.videos.forEach(function (v) {
       var a = el('a', 'pc-card');
       a.href = '/watch?v=' + v.id;
+      if (v.pending) a.className += ' pc-pending';
       var img = el('img', 'pc-thumb');
       img.loading = 'lazy';
       img.src = 'https://i.ytimg.com/vi/' + v.id + '/mqdefault.jpg';
       a.appendChild(img);
       a.appendChild(el('div', 'pc-title', v.title || v.id));
-      if (v.channel) a.appendChild(el('div', 'pc-meta', v.channel));
+      a.appendChild(el('div', 'pc-meta', v.pending
+        ? 'Unlocks in ' + Math.max(1, Math.round(v.unlocks_in / 3600)) + 'h'
+        : (v.channel || '')));
       grid.appendChild(a);
     });
     shelf.appendChild(grid);

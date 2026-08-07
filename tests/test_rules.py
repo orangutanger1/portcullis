@@ -251,9 +251,10 @@ class TestLibraryParsing:
 
     def test_channel_matching_ignores_case_and_the_at_sign(self):
         library = Library.parse({"channels": ["@Veritasium"]})
-        assert library.has_channel("veritasium")
-        assert library.has_channel("@VERITASIUM")
-        assert not library.has_channel("veritasiumfake")
+        now = at("mon", "10:00")
+        assert library.has_channel("veritasium", now)
+        assert library.has_channel("@VERITASIUM", now)
+        assert not library.has_channel("veritasiumfake", now)
 
 
 class TestPolicyParsing:
@@ -277,6 +278,6 @@ def test_rules_document_must_be_an_object():
 def test_youtube_decision_is_independent_of_the_rest_of_the_ruleset():
     decision = youtube_decision(
         "www.youtube.com", "/", "", focus=True,
-        policy=YouTubePolicy(), library=Library(),
+        policy=YouTubePolicy(), library=Library(), now=at("mon", "10:00"),
     )
     assert decision.action == "block"

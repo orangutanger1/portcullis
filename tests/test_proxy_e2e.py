@@ -11,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from conftest import MATURED
+
 from portcullis import librarian
 from portcullis.config import DEFAULT_RULES, write_json
 from portcullis.supervisor import run_proxy
@@ -68,7 +70,7 @@ def live(store, clock, upstream):
     )
     clock.set("23:30")
     librarian.add_video(store, VIDEO, "Lecture", clock=clock)
-    clock.set("10:00")
+    clock.advance(MATURED)
 
     port = free_port()
     holder: dict = {}

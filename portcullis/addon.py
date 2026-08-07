@@ -157,14 +157,19 @@ class Portcullis:
         if not video_id:
             return False
         playlist_id = str(body.get("playlistId") or "")
+        now = self.clock()
         if (
-            ruleset.library.allows_video(video_id)
-            or (playlist_id and playlist_id in ruleset.library.playlists)
+            ruleset.library.allows_video(video_id, now)
+            or (playlist_id and ruleset.library.allows_playlist(playlist_id, now))
             or self._has_pass(video_id)
         ):
             return False
-        opens = ruleset.open_at(self.clock())
-        reason = "Not in your library." + (f" Opens at {opens}." if opens else "")
+        unlocks = ruleset.library.unlocks_at(video_id)
+        if unlocks is not None and ruleset.library.knows_video(video_id):
+            reason = f"Added recently. Unlocks {unlocks.strftime('%a %H:%M')}."
+        else:
+            opens = ruleset.open_at(now)
+            reason = "Not in your library." + (f" Opens at {opens}." if opens else "")
         flow.response = _json_response(
             200,
             {
@@ -284,7 +289,8 @@ class Portcullis:
             body = response.content or b""
         except ValueError:
             return False
-        return any(library.has_channel(token) for token in self._owner_channels(body))
+        now = self.clock()
+        return any(library.has_channel(token, now) for token in self._owner_channels(body))
 
 
 def build(store: Store | None = None, clock=None) -> Portcullis:

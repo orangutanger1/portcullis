@@ -95,6 +95,9 @@ DEFAULT_RULES: dict = {
     # Hours between filing a decommission request and the gate removing itself.
     # This is the only supported way out; see portcullis/decommission.py.
     "decommission_delay_hours": 48,
+    # Hours a new library entry waits before it will play. Curation happens in
+    # the evening; this stops tonight's impulse becoming tomorrow's viewing.
+    "library_delay_hours": 24,
     "gray_domains": ["youtube.com", "youtu.be", "youtube-nocookie.com"],
     "blocked_domains": [
         # short-form video

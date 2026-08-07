@@ -19,9 +19,49 @@ Portcullis moves enforcement out of the browser and removes the off switch.
 - **Killing it makes things worse, not better.** Blocked domains are routed to a
   local proxy. If that proxy is not running, those domains do not load at all.
   Shutting Portcullis down does not free YouTube; it breaks it.
+- **No instant uninstall.** Removal is a request with a 48-hour timer on it.
 - **YouTube still works for what you actually wanted it for.** The home feed,
   Shorts, sidebar recommendations and end screens are gone permanently. During
-  focus hours only videos you curated in advance will play.
+  focus hours only videos, playlists and channels you curated in advance play.
+
+## Running it
+
+Needs Administrator once, and Python 3.10 or newer.
+
+```bat
+:: 1. put the source somewhere on the Windows filesystem
+xcopy /E /I \\wsl.localhost\Ubuntu\home\myen\idea7 C:\portcullis-src
+
+:: 2. open an Administrator terminal (Win+X, "Terminal (Admin)"), then
+cd C:\portcullis-src
+python -m portcullis.install install
+
+:: 3. restart your browsers
+```
+
+The installer copies itself to `C:\ProgramData\Portcullis`, builds its own Python
+environment there, generates and trusts a local certificate authority, writes the
+browser policies, locks the configuration to Administrators, and registers a
+SYSTEM scheduled task that starts at boot and restarts itself if it dies. After
+that, `C:\portcullis-src` can be deleted — it is not the running copy.
+
+Check on it any time (no elevation needed):
+
+```bat
+python -m portcullis.install status
+```
+
+```
+gate       DOWN
+opens at   23:00
+blocked    54 domains
+library    3 videos, 2 playlists (41 videos), 1 channels
+exit       none pending
+task       registered
+```
+
+Optional at install time: `--disable-incognito` also turns incognito and guest
+browsing off by policy. Not required — the rules already apply there.
 
 ## How it works
 
@@ -47,41 +87,29 @@ graph TD
   D --> F["PAC file +<br/>library UI"]
 ```
 
-## Install
+## Watching things during focus hours
 
-Needs Administrator, once. Python 3.10 or newer.
+Open <http://127.0.0.1:8788>. Three kinds of entry, in increasing order of how
+much they open up:
 
-```bat
-python -m portcullis.install install
-```
+**Videos** — paste a link, or press **+ Add to library** next to the title on any
+YouTube page.
 
-That will copy itself to `C:\ProgramData\Portcullis`, build its own Python
-environment, generate and trust a local certificate authority, write the browser
-policies, lock the configuration to Administrators, and register a SYSTEM
-scheduled task that starts at boot and restarts itself if it dies.
+**Playlists** — paste a playlist link. Portcullis resolves it to the individual
+video ids it contains, so autoplay and the up-next queue keep working inside a
+course. Press **Refresh all** when a series adds new lectures. This is what you
+want for a maths playlist.
 
-Restart your browsers afterwards so they pick up the proxy policy.
+**Channels** — `@handle` or a `UC…` id. Opens everything that channel has ever
+posted *and everything it posts in future*, so prefer playlists where you can.
+Ownership is checked against the video's actual owner, not against the channels
+named in the sidebar.
 
-Optional: `--disable-incognito` also turns off incognito and guest browsing by
-policy. Not required — the rules already apply there — but available.
-
-## Daily use
-
-**The library is the whole mechanism.** During focus hours YouTube will only play
-videos that are already in it, and it cannot be extended while the gate is down.
-Curate in the evening, consume during the day.
-
-- Open <http://127.0.0.1:8788> and paste links, or
-- press **+ Add to library** next to the title on any YouTube page.
-
-During focus hours the YouTube homepage is replaced by your library, so the
-default landing page becomes what you chose rather than what YouTube chose.
-
-Check the state at any time:
-
-```bat
-python -m portcullis.install status
-```
+**The library can only be extended while the gate is up.** Curate in the evening,
+consume during the day. Removing entries is always allowed — shrinking an
+allowlist is never a bypass. During focus hours the YouTube homepage is replaced
+by your library, so the default landing page becomes what you chose rather than
+what YouTube chose.
 
 ## Configuration
 
@@ -96,6 +124,7 @@ within five seconds; no restart needed.
   ],
   "blocked_domains": ["tiktok.com", "reddit.com", "..."],
   "gray_domains": ["youtube.com", "youtu.be"],
+  "decommission_delay_hours": 48,
   "youtube": {
     "kill_home_feed": true,
     "kill_shorts": true,
@@ -118,21 +147,74 @@ A window whose `end` is not after its `start` wraps past midnight, so
 the clock while leaving all content reachable outside focus hours. That is the
 Unhook behaviour, with no toggle.
 
-## Uninstall
+## Getting rid of it
+
+There is no instant uninstall. Removal is a request with a timer:
 
 ```bat
-python -m portcullis.install uninstall           :: keeps your rules and library
+python -m portcullis.install decommission          :: starts a 48-hour timer
+python -m portcullis.install cancel-decommission   :: changed your mind
+```
+
+The gate keeps working the whole time. When the timer matures the supervisor
+removes the hosts entries, the browser policies, the certificate and its own
+scheduled task, then exits. `uninstall` refuses to run until that has happened:
+
+```bat
+python -m portcullis.install uninstall           :: keeps rules and library
 python -m portcullis.install uninstall --purge   :: deletes them too
 ```
+
+The delay is enforced by the SYSTEM process, not by the account asking for it.
+Filing is free and cancelling is free; only the waiting is not.
+
+## Hardening
+
+**Obfuscating the source would be theatre.** Packing the code with PyArmor or
+compiling it with Nuitka stops someone reading it; it does not stop an
+Administrator deleting the directory, and Administrator is what any real bypass
+needs anyway. It would also make the tool harder to trust and harder to fix. The
+threat model is you-at-2pm, not a reverse engineer, and you-at-2pm is stopped by
+cost and delay, not by secrecy.
+
+Three things do genuinely raise the cost, in descending order of effect:
+
+**1. Make your daily account a standard user.** This is by far the biggest one and
+it is free. Create a second, administrator-only account, set its password to
+something random you do not keep, and demote your everyday account to Standard.
+Every route around Portcullis — editing `rules.json`, deleting the scheduled task,
+clearing the registry policies, removing the install directory — then needs
+credentials you cannot supply. It also closes the hole where a future AI session
+is asked to "just turn this off": it cannot elevate either. Nothing inside the
+program can achieve this, because the program runs at the mercy of whoever holds
+admin. Moving admin out of your own reach is the only structural fix.
+
+```bat
+:: from the admin account, once
+net user portcullis-admin <a-random-string-you-do-not-save> /add
+net localgroup Administrators portcullis-admin /add
+net localgroup Administrators <your-username> /delete
+```
+
+**2. The decommission delay** above, which is already built in. It removes the
+*legitimate* reason to ever fight the tool: if you genuinely need it gone, there
+is a supported path, so the only remaining reason to take it apart by hand is
+impulse — and by the time you have found an admin terminal, the impulse is over.
+
+**3. Someone else holds the admin password.** If you want this to be actually
+binding rather than merely expensive, a second person is the only mechanism that
+survives you having a bad day. Everything else is you negotiating with yourself.
 
 ## What this does not do
 
 It does not stop an administrator who has decided, calmly and deliberately, to
-take it apart. You own the machine; that is not a solvable problem, and any tool
-claiming otherwise is lying to you. What it does is make the ten-second bypasses
-— new profile, incognito, another browser, kill the process — stop working, so
-the cheapest remaining route costs about ten minutes of intentional work with an
-elevation prompt in the middle. Impulses do not survive that.
+take it apart. If you keep admin on your daily account, that is not a solvable
+problem, and any tool claiming otherwise is lying to you. What it does is make the
+ten-second bypasses — new profile, incognito, another browser, kill the process,
+run the uninstaller — stop working, so the cheapest remaining route costs about
+ten minutes of intentional work with an elevation prompt in the middle. Impulses
+do not survive that. Combine it with a standard-user account and the remaining
+route closes too.
 
 It also does not cover your phone. Same failure mode, different device, separate
 mechanism.
@@ -141,7 +223,7 @@ mechanism.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest              # 134 tests
+.venv/bin/python -m pytest              # 194 tests
 PORTCULLIS_HOME=/tmp/pc .venv/bin/python -m portcullis --verbose --no-enforce
 ```
 

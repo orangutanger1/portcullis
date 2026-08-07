@@ -46,6 +46,17 @@ def respond(f, body=HTML, content_type="text/html; charset=utf-8", headers=None)
     return f
 
 
+def page_owned_by(channel_id: str, handle: str) -> bytes:
+    """A watch page carrying the markers YouTube uses to name the video's owner."""
+    return (
+        b"<html><head></head><body>"
+        b'{"videoDetails":{"videoId":"x","channelId":"' + channel_id.encode() + b'"},'
+        b'"microformat":{"externalChannelId":"' + channel_id.encode() + b'"},'
+        b'"ownerProfileUrl":"http://www.youtube.com/' + handle.encode() + b'"}'
+        b"</body></html>"
+    )
+
+
 class TestBlocking:
     def test_blocked_domain_gets_the_block_page_during_focus(self, addon, clock):
         clock.set("10:00")
@@ -109,7 +120,7 @@ class TestYouTubeGate:
             f = flow(path=f"/watch?v={OTHER}")
             addon.request(f)
             assert f.response is None, "must fetch first to learn the channel"
-            respond(f, b'<html><head></head><body>{"channelId":"UC_x5XG1OV2P6uZZ5FSM9Ttw"}</body></html>')
+            respond(f, page_owned_by("UC_x5XG1OV2P6uZZ5FSM9Ttw", "@someoneelse"))
             addon.response(f)
             assert f.response.status_code == 403
 
@@ -121,9 +132,27 @@ class TestYouTubeGate:
             addon = Portcullis(store, clock)
             f = flow(path=f"/watch?v={OTHER}")
             addon.request(f)
-            respond(f, b'<html><head></head><body>{"channelId":"UC_x5XG1OV2P6uZZ5FSM9Ttw"}</body></html>')
+            respond(f, page_owned_by("UC_x5XG1OV2P6uZZ5FSM9Ttw", "@google"))
             addon.response(f)
             assert f.response.status_code == 200
+
+    def test_allowlisted_channel_in_the_sidebar_does_not_unlock_the_video(self, store, clock):
+        """A watch page names every recommended video's channel. Only the owner counts."""
+        clock.set("23:30")
+        librarian.add_collection(store, "channels", "@3blue1brown", clock=clock)
+        clock.set("10:00")
+        with taddons.context():
+            addon = Portcullis(store, clock)
+            f = flow(path=f"/watch?v={OTHER}")
+            addon.request(f)
+            body = page_owned_by("UC_x5XG1OV2P6uZZ5FSM9Ttw", "@someoneelse").replace(
+                b"</body>",
+                b'{"canonicalBaseUrl":"/@3blue1brown"},'
+                b'{"channelId":"UCYO_jab_esuFRV4b17AJtAw"}</body>',
+            )
+            respond(f, body)
+            addon.response(f)
+            assert f.response.status_code == 403
 
     def test_shorts_are_refused(self, addon):
         f = flow(path=f"/shorts/{VIDEO}")

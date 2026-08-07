@@ -7,8 +7,9 @@ from __future__ import annotations
 import datetime as dt
 import re
 
+from . import youtube_api
 from .config import Store
-from .rules import _PLAYLIST_ID, _VIDEO_ID, Library
+from .rules import _PLAYLIST_ID, _VIDEO_ID, Library, extract_playlist_id
 
 
 class Refused(Exception):
@@ -43,8 +44,18 @@ def state(store: Store, clock=None) -> dict:
         "focus": focus,
         "open_at": ruleset.open_at(now),
         "videos": videos,
-        "playlists": sorted(ruleset.library.playlists),
+        "playlists": [
+            {
+                "id": playlist_id,
+                "videos": (raw.get("playlist_meta") or {}).get(playlist_id, {}).get("count", 0),
+                "refreshed": (raw.get("playlist_meta") or {}).get(playlist_id, {}).get(
+                    "refreshed", ""
+                ),
+            }
+            for playlist_id in sorted(ruleset.library.playlists)
+        ],
         "channels": sorted(ruleset.library.channels),
+        "playlist_videos": len(ruleset.library.playlist_videos),
         "locked": focus,
     }
 
@@ -96,8 +107,9 @@ _CHANNEL_ID_CI = re.compile(r"^uc[a-z0-9_-]{22}$")
 def add_collection(store: Store, kind: str, value: str, clock=None) -> dict:
     value = (value or "").strip()
     if kind == "playlists":
+        value = extract_playlist_id(value) or value
         if not _PLAYLIST_ID.match(value):
-            raise Refused("That is not a playlist id.")
+            raise Refused("That is not a playlist link or id.")
     elif kind == "channels":
         value = value.lstrip("@").lower()
         if not (_CHANNEL_ID_CI.match(value) or _HANDLE.match(value)):
@@ -105,13 +117,33 @@ def add_collection(store: Store, kind: str, value: str, clock=None) -> dict:
     else:
         raise Refused(f"unknown collection {kind!r}")
     _require_open(store, clock)
+
+    members: list[str] | None = None
+    if kind == "playlists":
+        # Resolve before storing: a playlist nobody can read is not an allowlist
+        # entry, it is a silent hole.
+        try:
+            members = youtube_api.fetch_playlist_videos(value)
+        except youtube_api.LookupError_ as exc:
+            raise Refused(str(exc)) from exc
+
     _, raw = store.raw()
     items = [x for x in raw.get(kind, ()) if isinstance(x, str)]
     if value not in items:
         items.append(value)
     raw[kind] = items
+    if members is not None:
+        expansion = dict(raw.get("playlist_videos") or {})
+        expansion[value] = members
+        raw["playlist_videos"] = expansion
+        titles = dict(raw.get("playlist_meta") or {})
+        titles[value] = {
+            "count": len(members),
+            "refreshed": _now(clock).isoformat(timespec="seconds"),
+        }
+        raw["playlist_meta"] = titles
     store.save_library(raw)
-    return {"ok": True, "value": value}
+    return {"ok": True, "value": value, "videos": len(members) if members is not None else None}
 
 
 def remove_collection(store: Store, kind: str, value: str, clock=None) -> dict:
@@ -119,8 +151,42 @@ def remove_collection(store: Store, kind: str, value: str, clock=None) -> dict:
         raise Refused(f"unknown collection {kind!r}")
     _, raw = store.raw()
     raw[kind] = [x for x in raw.get(kind, ()) if x != value]
+    if kind == "playlists":
+        for bucket in ("playlist_videos", "playlist_meta"):
+            entries = dict(raw.get(bucket) or {})
+            entries.pop(value, None)
+            raw[bucket] = entries
     store.save_library(raw)
     return {"ok": True, "value": value}
+
+
+def refresh_playlists(store: Store, clock=None) -> dict:
+    """Re-resolve every allowlisted playlist.
+
+    Only meaningful outside focus hours: a playlist that gained videos during the
+    day must not silently widen the allowlist while the gate is down.
+    """
+    _require_open(store, clock)
+    _, raw = store.raw()
+    expansion = dict(raw.get("playlist_videos") or {})
+    meta = dict(raw.get("playlist_meta") or {})
+    results = {}
+    for playlist_id in [x for x in raw.get("playlists", ()) if isinstance(x, str)]:
+        try:
+            members = youtube_api.fetch_playlist_videos(playlist_id)
+        except youtube_api.LookupError_ as exc:
+            results[playlist_id] = f"failed: {exc}"
+            continue
+        expansion[playlist_id] = members
+        meta[playlist_id] = {
+            "count": len(members),
+            "refreshed": _now(clock).isoformat(timespec="seconds"),
+        }
+        results[playlist_id] = len(members)
+    raw["playlist_videos"] = expansion
+    raw["playlist_meta"] = meta
+    store.save_library(raw)
+    return {"ok": True, "playlists": results}
 
 
 def library_of(store: Store) -> Library:

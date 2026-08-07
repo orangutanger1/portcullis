@@ -16,8 +16,14 @@ from .pages import block_page, youtube_payload
 from .rules import Decision, extract_video_id, normalize_host
 
 _HEAD_OPEN = re.compile(rb"<head\b[^>]*>", re.IGNORECASE)
-_CHANNEL_ID_IN_PAGE = re.compile(rb'"(?:channelId|externalChannelId)":"(UC[A-Za-z0-9_-]{22})"')
-_HANDLE_IN_PAGE = re.compile(rb'"canonicalBaseUrl":"/(@[A-Za-z0-9._-]{1,60})"')
+
+#: Markers that name the channel a watch page actually belongs to. A bare
+#: "channelId" or "canonicalBaseUrl" scan is not usable here: a watch page also
+#: names the channel of every recommended video, so one allowlisted channel in
+#: the sidebar would unlock the whole site.
+_OWNER_CHANNEL_ID = re.compile(rb'"externalChannelId":"(UC[A-Za-z0-9_-]{22})"')
+_OWNER_PROFILE = re.compile(rb'"ownerProfileUrl":"[^"]*?/(@[A-Za-z0-9._-]{1,60})"')
+_CHANNEL_ID = re.compile(rb'"channelId":"(UC[A-Za-z0-9_-]{22})"')
 
 LOG = logging.getLogger("portcullis")
 
@@ -31,6 +37,11 @@ _HTML = {"content-type": "text/html; charset=utf-8", "cache-control": "no-store"
 #: Marks a flow whose verdict depends on the response body.
 _VERIFY = "portcullis-verify-channel"
 _INJECT = "portcullis-inject"
+_WATCHED = "portcullis-watched-video"
+
+#: How long a video stays playable after we allowed a navigation to it. Long
+#: enough for autoplay and a paused tab, short enough to expire within a day.
+_PASS_TTL = dt.timedelta(hours=6)
 
 
 def _json_response(status: int, payload: dict) -> http.Response:
@@ -44,6 +55,7 @@ class Portcullis:
         self.store = store
         self.clock = clock or dt.datetime.now
         self._payload_cache: tuple[object, bytes] | None = None
+        self._passes: dict[str, dt.datetime] = {}
 
     # -- helpers ---------------------------------------------------------- #
 
@@ -111,6 +123,25 @@ class Portcullis:
 
     # -- the youtubei player gate ------------------------------------------ #
 
+    def _grant_pass(self, video_id: str) -> None:
+        """Remember a video we already allowed to be navigated to.
+
+        The player API fires again on autoplay and on in-page navigation, long
+        after the ``/watch`` request that was judged on its merits. Without this
+        a channel-allowlisted video plays once and then dies mid-session.
+        """
+        if not video_id:
+            return
+        now = self.clock()
+        self._passes[video_id] = now
+        if len(self._passes) > 512:
+            cutoff = now - _PASS_TTL
+            self._passes = {k: v for k, v in self._passes.items() if v > cutoff}
+
+    def _has_pass(self, video_id: str) -> bool:
+        granted = self._passes.get(video_id)
+        return granted is not None and self.clock() - granted <= _PASS_TTL
+
     def _player_gate(self, flow: http.HTTPFlow) -> bool:
         """Catches in-page navigation, which never issues a /watch request."""
         if not flow.request.path.startswith("/youtubei/v1/player"):
@@ -123,7 +154,14 @@ class Portcullis:
         except ValueError:
             return False
         video_id = str(body.get("videoId") or "")
-        if not video_id or video_id in ruleset.library.videos:
+        if not video_id:
+            return False
+        playlist_id = str(body.get("playlistId") or "")
+        if (
+            ruleset.library.allows_video(video_id)
+            or (playlist_id and playlist_id in ruleset.library.playlists)
+            or self._has_pass(video_id)
+        ):
             return False
         opens = ruleset.open_at(self.clock())
         reason = "Not in your library." + (f" Opens at {opens}." if opens else "")
@@ -168,10 +206,13 @@ class Portcullis:
             # rewrite, and the surgery would silently do nothing.
             flow.request.headers["accept-encoding"] = "gzip, deflate"
         if decision.action == "allow":
+            if path in ("/watch", "/watch/"):
+                self._grant_pass(extract_video_id(host, path, query) or "")
             return
         if decision.verify_channel:
             # Let it fetch, then judge by the channel the page actually belongs to.
             flow.metadata[_VERIFY] = decision.reason
+            flow.metadata[_WATCHED] = extract_video_id(host, path, query) or ""
             return
         self._refuse(flow, decision)
 
@@ -180,9 +221,11 @@ class Portcullis:
         if response is None:
             return
 
-        if flow.metadata.get(_VERIFY) and not self._channel_allowed(response):
-            self._refuse(flow, Decision("block", str(flow.metadata[_VERIFY])))
-            return
+        if flow.metadata.get(_VERIFY):
+            if not self._channel_allowed(response):
+                self._refuse(flow, Decision("block", str(flow.metadata[_VERIFY])))
+                return
+            self._grant_pass(str(flow.metadata.get(_WATCHED) or ""))
 
         if not flow.metadata.get(_INJECT):
             return
@@ -205,9 +248,33 @@ class Portcullis:
             LOG.warning("no <head> found in %s; surgery skipped", flow.request.pretty_url)
             return
         response.content = body[: match.end()] + self._payload() + body[match.end() :]
+        # We asked upstream for gzip so we could read the body; the client may
+        # never have offered it. Hand back plain bytes rather than an encoding
+        # nobody negotiated.
+        response.decode()
         # Inline injection cannot survive YouTube's nonce-based CSP.
         for header in ("content-security-policy", "content-security-policy-report-only"):
             response.headers.pop(header, None)
+
+    def _owner_channels(self, body: bytes) -> set[str]:
+        """Identify the channel that *owns* this video.
+
+        Scanning the whole page for channel references is wrong and dangerously
+        permissive: a watch page names every recommended video's channel too, so
+        a single allowlisted channel in the sidebar would unlock everything.
+        Only these markers describe the owner.
+        """
+        found: set[str] = set()
+        for match in _OWNER_CHANNEL_ID.finditer(body):
+            found.add(match.group(1).decode())
+        for match in _OWNER_PROFILE.finditer(body):
+            found.add(match.group(1).decode())
+        start = body.find(b'"videoDetails":{')
+        if start != -1:
+            window = body[start : start + 8192]
+            for match in _CHANNEL_ID.finditer(window):
+                found.add(match.group(1).decode())
+        return found
 
     def _channel_allowed(self, response: http.Response) -> bool:
         library = self.store.ruleset().library
@@ -217,13 +284,7 @@ class Portcullis:
             body = response.content or b""
         except ValueError:
             return False
-        for match in _CHANNEL_ID_IN_PAGE.finditer(body[:400_000]):
-            if library.has_channel(match.group(1).decode()):
-                return True
-        for match in _HANDLE_IN_PAGE.finditer(body[:400_000]):
-            if library.has_channel(match.group(1).decode()):
-                return True
-        return False
+        return any(library.has_channel(token) for token in self._owner_channels(body))
 
 
 def build(store: Store | None = None, clock=None) -> Portcullis:

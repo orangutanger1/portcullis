@@ -16,6 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import decommission
 from .config import DEFAULT_LIBRARY, DEFAULT_RULES, Paths, Store, paths, write_json
 from .enforcer import (
     IS_WINDOWS,
@@ -324,11 +325,41 @@ def cmd_install(args) -> int:
     return 0
 
 
+def decommission_teardown(target: Paths) -> None:
+    """Undo every machine-wide change. Called by the supervisor at maturity."""
+    stop_task()
+    clear_hosts()
+    clear_policies()
+    untrust_ca(target)
+    (target.root / "DECOMMISSIONED").write_text(
+        "Enforcement removed. Delete this directory to finish, or run\n"
+        "  python -m portcullis.install install\n"
+        "to bring the gate back.\n",
+        encoding="utf-8",
+    )
+
+
 def cmd_uninstall(args) -> int:
     if not is_admin():
         raise Abort("run this from an Administrator terminal.")
     target = paths()
-    print("Removing Portcullis")
+    store = Store(target)
+    state = decommission.status(store)
+    if not state["matured"]:
+        if state["pending"]:
+            raise Abort(
+                f"decommission is {decommission.describe(state)}.\n"
+                "  Wait it out, or cancel with: portcullis.install cancel-decommission"
+            )
+        hours = decommission.delay_hours(store)
+        raise Abort(
+            "there is no matured decommission request.\n"
+            f"  File one with:  python -m portcullis.install decommission\n"
+            f"  It takes effect {hours:g} hours later and the gate removes itself.\n"
+            "  This delay is the entire point; if you are reading it during focus\n"
+            "  hours, that is the mechanism working."
+        )
+    print("Removing Portcullis (decommission matured)")
     stop_task()
     clear_hosts()
     clear_policies()
@@ -337,6 +368,21 @@ def cmd_uninstall(args) -> int:
         shutil.rmtree(target.root, ignore_errors=True)
         say("configuration and library deleted")
     print("Done. Restart your browsers.")
+    return 0
+
+
+def cmd_decommission(args) -> int:
+    store = Store(paths())
+    state = decommission.request(store, args.reason)
+    print(f"decommission {decommission.describe(state)}")
+    print("The gate keeps working until then. Cancel any time with:")
+    print("  python -m portcullis.install cancel-decommission")
+    return 0
+
+
+def cmd_cancel_decommission(args) -> int:
+    decommission.cancel(Store(paths()))
+    print("decommission request cancelled")
     return 0
 
 
@@ -356,8 +402,13 @@ def cmd_status(args) -> int:
     if focus:
         print(f"opens at   {ruleset.open_at(now)}")
     print(f"blocked    {len(ruleset.blocked)} domains")
-    print(f"library    {len(ruleset.library.videos)} videos, "
-          f"{len(ruleset.library.channels)} channels")
+    print(
+        f"library    {len(ruleset.library.videos)} videos, "
+        f"{len(ruleset.library.playlists)} playlists "
+        f"({len(ruleset.library.playlist_videos)} videos), "
+        f"{len(ruleset.library.channels)} channels"
+    )
+    print(f"exit       {decommission.describe(decommission.status(store))}")
     if IS_WINDOWS:
         result = run(["schtasks", "/Query", "/TN", TASK_NAME], check=False)
         state = "registered" if result.returncode == 0 else "MISSING"
@@ -390,6 +441,17 @@ def main(argv: list[str] | None = None) -> int:
     uninstall = sub.add_parser("uninstall", help="remove everything (needs Administrator)")
     uninstall.add_argument("--purge", action="store_true", help="also delete rules and library")
     uninstall.set_defaults(func=cmd_uninstall)
+
+    decom = sub.add_parser(
+        "decommission",
+        help="file a delayed removal request; the gate removes itself when it matures",
+    )
+    decom.add_argument("--reason", default="", help="why, for your own log")
+    decom.set_defaults(func=cmd_decommission)
+
+    sub.add_parser(
+        "cancel-decommission", help="withdraw a pending removal request"
+    ).set_defaults(func=cmd_cancel_decommission)
 
     sub.add_parser("status", help="show the current gate state").set_defaults(func=cmd_status)
 

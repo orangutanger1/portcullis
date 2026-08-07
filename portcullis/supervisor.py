@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 
+from . import decommission
 from . import server as web
 from .addon import Portcullis
 from .config import PROXY_PORT, SERVER_PORT, Paths, Store, paths
@@ -35,18 +36,26 @@ def configure_logging(paths_: Paths, verbose: bool = False) -> None:
         LOG.addHandler(stream)
 
 
-def enforcement_loop(store: Store, enforcer: Enforcer, stop: threading.Event) -> None:
+def enforcement_loop(
+    store: Store, enforcer: Enforcer, stop: threading.Event, on_decommission=None
+) -> None:
     last_focus: bool | None = None
     while not stop.is_set():
         try:
+            state = decommission.status(store)
+            if state["matured"]:
+                LOG.info("decommission request matured; removing enforcement")
+                if on_decommission is not None:
+                    on_decommission()
+                return
             ruleset = store.ruleset()
-            state = enforcer.apply(ruleset, dt.datetime.now())
-            if state["focus"] != last_focus:
-                last_focus = state["focus"]
+            applied = enforcer.apply(ruleset, dt.datetime.now())
+            if applied["focus"] != last_focus:
+                last_focus = applied["focus"]
                 LOG.info(
                     "gate %s%s",
-                    "down" if state["focus"] else "up",
-                    f", opens at {state['open_at']}" if state["open_at"] else "",
+                    "down" if applied["focus"] else "up",
+                    f", opens at {applied['open_at']}" if applied["open_at"] else "",
                 )
         except Exception:  # keep the loop alive; a bad edit must not disarm us
             LOG.exception("enforcement pass failed")
@@ -99,16 +108,48 @@ def main(argv: list[str] | None = None) -> int:
     LOG.info("web service on http://127.0.0.1:%d", args.web_port)
 
     stop = threading.Event()
+    finished = threading.Event()
+
+    def decommission_now() -> None:
+        """Matured request: undo everything we are allowed to undo, then stop."""
+        from .install import decommission_teardown
+
+        try:
+            decommission_teardown(paths_)
+            LOG.info("enforcement removed; supervisor exiting")
+        except Exception:
+            LOG.exception("decommission teardown failed")
+        finished.set()
+        stop.set()
+
     if not args.no_enforce:
         threading.Thread(
-            target=enforcement_loop, args=(store, enforcer, stop),
+            target=enforcement_loop, args=(store, enforcer, stop, decommission_now),
             name="portcullis-enforce", daemon=True,
         ).start()
     else:
         enforcer.pac_for(store.ruleset())
 
+    holder: dict = {}
+
+    def watch_for_exit() -> None:
+        finished.wait()
+        master = holder.get("master")
+        if master is not None:
+            master.event_loop.call_soon_threadsafe(master.shutdown)
+
+    threading.Thread(target=watch_for_exit, name="portcullis-exit", daemon=True).start()
+
     try:
-        return asyncio.run(run_proxy(store, paths_, args.proxy_port))
+        asyncio.run(
+            run_proxy(
+                store, paths_, args.proxy_port,
+                ready=lambda master: holder.__setitem__("master", master),
+            )
+        )
+        # A clean stop is either a decommission or a deliberate shutdown; only a
+        # crash should ask Task Scheduler for a restart.
+        return 0
     except KeyboardInterrupt:
         return 0
     except Exception:
@@ -119,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         stop.set()
+        finished.set()
         server.shutdown()
 
 

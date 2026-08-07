@@ -92,6 +92,9 @@ DEFAULT_RULES: dict = {
         "surgical_outside_focus": True,
         "shorts_blocked_outside_focus": True,
     },
+    # Hours between filing a decommission request and the gate removing itself.
+    # This is the only supported way out; see portcullis/decommission.py.
+    "decommission_delay_hours": 48,
     "gray_domains": ["youtube.com", "youtu.be", "youtube-nocookie.com"],
     "blocked_domains": [
         # short-form video

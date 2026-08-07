@@ -8,7 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import librarian
+from . import decommission, librarian
 from .config import SERVER_PORT, Store
 from .enforcer import Enforcer
 from .rules import extract_video_id
@@ -20,21 +20,24 @@ _UI = """<!doctype html>
 <style>
  :root{color-scheme:dark}
  *{box-sizing:border-box}
- body{margin:0;background:#0d0f14;color:#e7e9ee;padding:2.5rem 1.5rem;
+ body{margin:0;background:#0d0f14;color:#e7e9ee;padding:2.5rem 1.5rem 6rem;
    font:15px/1.6 ui-sans-serif,-apple-system,"Segoe UI",system-ui,sans-serif}
- main{max-width:52rem;margin:0 auto}
+ main{max-width:54rem;margin:0 auto}
  h1{font-size:1.35rem;margin:0 0 .25rem;letter-spacing:-.01em}
- .status{display:inline-flex;align-items:center;gap:.5rem;margin-bottom:2rem;
+ h2{font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:#8b93a6;
+   margin:2.5rem 0 .9rem;font-weight:600}
+ .status{display:inline-flex;align-items:center;gap:.5rem;margin-bottom:.5rem;
    padding:.4rem .8rem;border-radius:999px;border:1px solid #2b3140;font-size:.85rem}
  .dot{width:8px;height:8px;border-radius:50%}
  .shut .dot{background:#e0575b}.open .dot{background:#4ec98a}
- form{display:flex;gap:.5rem;margin-bottom:1.5rem}
+ form{display:flex;gap:.5rem;margin-bottom:.5rem}
  input{flex:1;min-width:0;background:#141821;border:1px solid #2b3140;color:#e7e9ee;
    border-radius:8px;padding:.6rem .8rem;font:inherit}
  input:disabled{opacity:.45}
  button{background:#e7e9ee;color:#0d0f14;border:0;border-radius:8px;padding:.6rem 1rem;
-   font:600 inherit;cursor:pointer}
+   font:600 inherit;cursor:pointer;white-space:nowrap}
  button:disabled{opacity:.4;cursor:not-allowed}
+ button.ghost{background:transparent;color:#8b93a6;border:1px solid #2b3140;font-weight:500}
  ul{list-style:none;padding:0;margin:0;display:grid;gap:.5rem}
  li{display:flex;gap:.85rem;align-items:center;background:#12151d;border:1px solid #1e2330;
    border-radius:10px;padding:.6rem .75rem}
@@ -45,53 +48,135 @@ _UI = """<!doctype html>
  .rm{background:transparent;color:#8b93a6;border:1px solid #2b3140;padding:.35rem .7rem;
    font-size:.82rem;font-weight:500}
  .empty{color:#8b93a6}
- .note{margin-top:2.5rem;color:#565e70;font-size:.82rem;max-width:48ch}
- .err{color:#e0575b;font-size:.85rem;min-height:1.4em;margin:-1rem 0 1rem}
+ .note{margin-top:.6rem;color:#565e70;font-size:.82rem;max-width:56ch}
+ .err{color:#e0575b;font-size:.85rem;min-height:1.4em}
+ .exit{margin-top:3.5rem;border-top:1px solid #1e2330;padding-top:1.5rem;
+   color:#565e70;font-size:.85rem}
+ .exit b{color:#a4abbb;font-weight:600}
 </style></head><body><main>
 <h1>Library</h1>
 <div class="status" id="status"><span class="dot"></span><span id="statustext">\u2026</span></div>
-<form id="add"><input id="url" placeholder="Paste a YouTube link or video id" autocomplete="off">
-<button id="go">Add</button></form>
-<div class="err" id="err"></div>
-<ul id="list"></ul>
-<p class="note">Videos can only be added outside focus hours. During focus hours this
-list is the only thing YouTube will play \u2014 that is the whole mechanism.
-Removing entries is always allowed.</p>
+<p class="note" id="lockednote"></p>
+
+<h2>Videos</h2>
+<form id="addvideo"><input id="video" placeholder="Paste a YouTube link or video id" autocomplete="off">
+<button class="add">Add</button></form>
+<div class="err" id="everr"></div>
+<ul id="videos"></ul>
+
+<h2>Playlists</h2>
+<form id="addplaylist"><input id="playlist" placeholder="Paste a playlist link or id" autocomplete="off">
+<button class="add">Add</button><button type="button" class="ghost" id="refresh">Refresh all</button></form>
+<div class="err" id="plerr"></div>
+<ul id="playlists"></ul>
+<p class="note">Adding a playlist resolves it to the individual videos it contains,
+so autoplay and the up-next queue keep working inside it. Re-run
+<em>Refresh all</em> after a course adds new lectures.</p>
+
+<h2>Channels</h2>
+<form id="addchannel"><input id="channel" placeholder="@handle or UC\u2026 channel id" autocomplete="off">
+<button class="add">Add</button></form>
+<div class="err" id="cherr"></div>
+<ul id="channels"></ul>
+<p class="note">A channel allowlist opens everything that channel has ever posted,
+including whatever it posts tomorrow. Prefer playlists where you can.</p>
+
+<div class="exit" id="exit"></div>
 </main><script>
 var S={};
-function load(){return fetch('/api/state').then(r=>r.json()).then(s=>{S=s;render();});}
+function j(u,b){return fetch(u,{method:b?'POST':'GET',
+  headers:b?{'content-type':'application/json'}:{},
+  body:b?JSON.stringify(b):undefined}).then(function(r){return r.json();});}
+function el(t,c,x){var n=document.createElement(t);if(c)n.className=c;
+  if(x!=null)n.textContent=x;return n;}
+function load(){return j('/api/state').then(function(s){S=s;render();});}
+
+function row(thumb,title,sub,onRemove){
+  var li=el('li');
+  if(thumb){var i=new Image();i.src=thumb;i.loading='lazy';li.appendChild(i);}
+  var t=el('div','t');t.appendChild(el('b',null,title));
+  t.appendChild(el('span',null,sub));li.appendChild(t);
+  var b=el('button','rm','Remove');b.onclick=onRemove;li.appendChild(b);
+  return li;
+}
+function fill(node,items){node.innerHTML='';
+  if(!items.length){node.appendChild(el('li','empty','Nothing here yet.'));return;}
+  items.forEach(function(x){node.appendChild(x);});}
+
 function render(){
   var st=document.getElementById('status');
   st.className='status '+(S.focus?'shut':'open');
   document.getElementById('statustext').textContent =
     S.focus ? ('Gate is down \u2014 opens at '+(S.open_at||'?')) : 'Off hours \u2014 gate is up';
-  document.getElementById('url').disabled=S.focus;
-  document.getElementById('go').disabled=S.focus;
-  var list=document.getElementById('list');
-  list.innerHTML='';
-  if(!S.videos.length){var p=document.createElement('li');p.className='empty';
-    p.textContent='Nothing curated yet.';list.appendChild(p);return;}
-  S.videos.forEach(function(v){
-    var li=document.createElement('li');
-    var img=new Image();img.src='https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg';img.loading='lazy';
-    var t=document.createElement('div');t.className='t';
-    var b=document.createElement('b');b.textContent=v.title||v.id;
-    var s=document.createElement('span');s.textContent=v.channel||v.id;
-    t.appendChild(b);t.appendChild(s);
-    var rm=document.createElement('button');rm.className='rm';rm.textContent='Remove';
-    rm.onclick=function(){post('/api/library/remove',{id:v.id}).then(load);};
-    li.appendChild(img);li.appendChild(t);li.appendChild(rm);list.appendChild(li);
-  });
+  document.getElementById('lockednote').textContent = S.focus
+    ? 'The library is locked while the gate is down. You can still remove things.'
+    : 'The gate is up. Curate now \u2014 this is the only time you can add to the library.';
+  ['video','playlist','channel'].forEach(function(k){
+    document.getElementById(k).disabled=S.focus;});
+  [].forEach.call(document.querySelectorAll('button.add'),function(b){b.disabled=S.focus;});
+  document.getElementById('refresh').disabled=S.focus;
+
+  fill(document.getElementById('videos'), S.videos.map(function(v){
+    return row('https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg', v.title||v.id,
+      v.channel||v.id, function(){j('/api/library/remove',{id:v.id}).then(load);});
+  }));
+  fill(document.getElementById('playlists'), S.playlists.map(function(p){
+    return row(null, p.id, p.videos+' videos'+(p.refreshed?' \u00b7 resolved '+p.refreshed.slice(0,10):''),
+      function(){j('/api/collection/remove',{kind:'playlists',value:p.id}).then(load);});
+  }));
+  fill(document.getElementById('channels'), S.channels.map(function(c){
+    return row(null, '@'+c, 'entire channel',
+      function(){j('/api/collection/remove',{kind:'channels',value:c}).then(load);});
+  }));
+  renderExit();
 }
-function post(u,b){return fetch(u,{method:'POST',headers:{'content-type':'application/json'},
-  body:JSON.stringify(b)}).then(r=>r.json());}
-document.getElementById('add').onsubmit=function(e){
-  e.preventDefault();
-  var err=document.getElementById('err');err.textContent='';
-  post('/api/library/add',{url:document.getElementById('url').value}).then(function(r){
-    if(!r.ok){err.textContent=r.error||'Refused';return;}
-    document.getElementById('url').value='';load();
-  });
+
+function renderExit(){
+  var e=document.getElementById('exit'); e.innerHTML='';
+  var x=S.exit||{};
+  if(x.pending){
+    var h=Math.floor((x.remaining_seconds||0)/3600),
+        m=Math.floor(((x.remaining_seconds||0)%3600)/60);
+    e.appendChild(el('p',null,''));
+    e.lastChild.appendChild(el('b',null,x.matured?'Decommission has matured.'
+      :'Decommission pending \u2014 '+h+'h '+m+'m remaining.'));
+    e.appendChild(el('p',null,x.matured
+      ? 'Portcullis is removing itself.'
+      : 'Portcullis keeps working until '+x.matures_at.replace('T',' ')+'.'));
+    var c=el('button','ghost','Cancel removal');
+    c.onclick=function(){j('/api/decommission/cancel',{}).then(load);};
+    e.appendChild(c);
+  } else {
+    e.appendChild(el('p',null,'Want it gone? There is no instant uninstall. Filing a '
+      +'removal request starts a '+(x.delay_hours||48)+'-hour timer, after which Portcullis '
+      +'removes itself. You can cancel at any point during the wait.'));
+    var b=el('button','ghost','Request removal');
+    b.onclick=function(){ if(confirm('Start the removal timer?'))
+      j('/api/decommission',{reason:''}).then(load); };
+    e.appendChild(b);
+  }
+}
+
+function wire(formId,inputId,errId,send){
+  document.getElementById(formId).onsubmit=function(ev){
+    ev.preventDefault();
+    var err=document.getElementById(errId); err.textContent='Working\\u2026';
+    var input=document.getElementById(inputId);
+    send(input.value).then(function(r){
+      if(!r.ok){err.textContent=r.error||'Refused';return;}
+      err.textContent=''; input.value=''; load();
+    }).catch(function(){err.textContent='Failed';});
+  };
+}
+wire('addvideo','video','everr',function(v){return j('/api/library/add',{url:v});});
+wire('addplaylist','playlist','plerr',function(v){
+  return j('/api/collection/add',{kind:'playlists',value:v});});
+wire('addchannel','channel','cherr',function(v){
+  return j('/api/collection/add',{kind:'channels',value:v});});
+document.getElementById('refresh').onclick=function(){
+  var err=document.getElementById('plerr'); err.textContent='Refreshing\\u2026';
+  j('/api/collection/refresh',{}).then(function(r){
+    err.textContent=r.ok?'':(r.error||'Refused');load();});
 };
 load();setInterval(load,30000);
 </script></body></html>
@@ -138,7 +223,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, script.encode("utf-8"), "application/x-ns-proxy-autoconfig")
             return
         if path == "/api/state":
-            self._json(200, librarian.state(self.store, self.clock))
+            state = librarian.state(self.store, self.clock)
+            state["exit"] = decommission.status(self.store, self.clock)
+            self._json(200, state)
             return
         if path in ("/", "/index.html"):
             self._send(200, _UI.encode("utf-8"), "text/html; charset=utf-8")
@@ -175,6 +262,16 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/collection/remove":
                 self._json(200, librarian.remove_collection(
                     self.store, str(body.get("kind", "")), str(body.get("value", "")), self.clock))
+                return
+            if path == "/api/collection/refresh":
+                self._json(200, librarian.refresh_playlists(self.store, self.clock))
+                return
+            if path == "/api/decommission":
+                self._json(200, decommission.request(
+                    self.store, str(body.get("reason", "")), self.clock))
+                return
+            if path == "/api/decommission/cancel":
+                self._json(200, decommission.cancel(self.store))
                 return
         except librarian.Refused as exc:
             self._json(403, {"ok": False, "error": str(exc)})

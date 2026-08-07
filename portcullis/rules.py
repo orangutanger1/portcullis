@@ -230,15 +230,31 @@ _YT_CHANNEL_PREFIXES = ("/channel/", "/c/", "/user/")
 
 @dataclass(frozen=True)
 class Library:
-    """Content the user curated in advance."""
+    """Content the user curated in advance.
+
+    ``playlist_videos`` is the expansion of every allowlisted playlist into the
+    video ids it contains. Matching on ids rather than on the ``list=`` query
+    parameter is what makes a playlist survive autoplay and in-page navigation,
+    neither of which reliably carries the playlist through to the player API.
+    """
 
     videos: frozenset[str] = frozenset()
     playlists: frozenset[str] = frozenset()
     channels: frozenset[str] = frozenset()
+    playlist_videos: frozenset[str] = frozenset()
 
     @classmethod
     def parse(cls, raw: dict | None) -> "Library":
         raw = raw or {}
+        members = raw.get("playlist_videos") or {}
+        expanded: set[str] = set()
+        if isinstance(members, dict):
+            for playlist_id, ids in members.items():
+                if not _PLAYLIST_ID.match(str(playlist_id)):
+                    continue
+                expanded.update(
+                    v for v in (str(x).strip() for x in ids or ()) if _VIDEO_ID.match(v)
+                )
         return cls(
             videos=frozenset(
                 v for v in (str(x).strip() for x in raw.get("videos", ())) if _VIDEO_ID.match(v)
@@ -249,6 +265,7 @@ class Library:
             channels=frozenset(
                 c.lower() for c in (str(x).strip() for x in raw.get("channels", ())) if c
             ),
+            playlist_videos=frozenset(expanded),
         )
 
     def to_dict(self) -> dict:
@@ -257,6 +274,9 @@ class Library:
             "playlists": sorted(self.playlists),
             "channels": sorted(self.channels),
         }
+
+    def allows_video(self, video_id: str) -> bool:
+        return video_id in self.videos or video_id in self.playlist_videos
 
     def has_channel(self, token: str) -> bool:
         return (token or "").strip().lower().lstrip("@") in {
@@ -314,6 +334,20 @@ def extract_video_id(host: str, path: str, query: str) -> str | None:
     return None
 
 
+def extract_playlist_id(value: str) -> str | None:
+    """Accept a playlist id, or any YouTube URL carrying ``list=``."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    if "/" not in value and "?" not in value and "&" not in value:
+        return value if _PLAYLIST_ID.match(value) else None
+    parts = urlsplit(value if "://" in value else "https://" + value)
+    candidates = parse_qs(parts.query).get("list") or []
+    if candidates and _PLAYLIST_ID.match(candidates[0]):
+        return candidates[0]
+    return None
+
+
 def youtube_decision(
     host: str,
     path: str,
@@ -345,7 +379,7 @@ def youtube_decision(
         video_id = extract_video_id(host, path, query)
         if video_id is None:
             return Decision("block", "That video link could not be read.", inject=inject)
-        if video_id in library.videos:
+        if library.allows_video(video_id):
             return Decision("allow", "in library", inject=inject)
         playlists = parse_qs(query).get("list") or []
         if playlists and playlists[0] in library.playlists:
@@ -359,7 +393,7 @@ def youtube_decision(
 
     if normalize_host(host).endswith("youtu.be"):
         video_id = extract_video_id(host, path, query)
-        if video_id and video_id in library.videos:
+        if video_id and library.allows_video(video_id):
             return Decision("allow", "in library", inject=inject)
         return Decision("block", "That video is not in your library.", inject=inject)
 

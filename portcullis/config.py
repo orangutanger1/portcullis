@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .blocklist import INDEXED_DOMAINS
 from .rules import ConfigError, Ruleset
 
 PROXY_PORT = 8899
@@ -64,9 +65,27 @@ class Paths:
         return self.root / "app"
 
     @property
+    def source_file(self) -> Path:
+        """Where the checkout that last installed/updated this machine lives."""
+        return self.root / "source.txt"
+
+    @property
+    def shim(self) -> Path:
+        return self.root / "portcullis.cmd"
+
+    @property
     def venv_python(self) -> Path:
         if os.name == "nt":
             return self.root / "venv" / "Scripts" / "pythonw.exe"
+        return self.root / "venv" / "bin" / "python"
+
+    @property
+    def venv_console_python(self) -> Path:
+        """Same environment as :attr:`venv_python`, but with a console attached.
+
+        The gate wants pythonw (no window); the CLI shim wants output."""
+        if os.name == "nt":
+            return self.root / "venv" / "Scripts" / "python.exe"
         return self.root / "venv" / "bin" / "python"
 
     def ensure(self) -> "Paths":
@@ -117,10 +136,91 @@ DEFAULT_RULES: dict = {
         "y8.com", "armorgames.com", "kongregate.com", "newgrounds.com",
         "store.steampowered.com", "steamcommunity.com", "epicgames.com",
         "store.epicgames.com", "battle.net", "ea.com", "xbox.com",
+        # Everything the public media indexes point at. See blocklist.py.
+        *INDEXED_DOMAINS,
+    ],
+    # Installed games. Bare names are hooked before launch and are matched with
+    # globs; anything containing a separator is matched against the whole image
+    # path, so naming a library directory covers every title inside it, now and
+    # in future. See portcullis/programs.py.
+    "blocked_programs": [
+        # launchers and storefronts
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe",
+        "battle.net.exe", "battle.net launcher.exe", "galaxyclient.exe",
+        "eadesktop.exe", "origin.exe", "ubisoftconnect.exe",
+        "upc.exe", "riotclientservices.exe", "rockstarservice.exe",
+        "playnite.desktopapp.exe", "itch.exe", "xboxapp.exe",
+        # the two that get asked for by name
+        "robloxplayerbeta.exe", "robloxplayerlauncher.exe", "robloxstudiobeta.exe",
+        "robloxstudiolauncherbeta.exe", "minecraft.exe", "minecraftlauncher.exe",
+        "minecraft.windows.exe",
+        # the Xbox app's launch stub, one copy per installed title
+        "gamelaunchhelper.exe",
+        # emulators, which are game libraries wearing a different hat
+        "retroarch.exe", "dolphin.exe", "pcsx2.exe", "rpcs3.exe",
+        "yuzu.exe", "ryujinx.exe", "ppsspp*.exe", "cemu.exe", "duckstation*.exe",
+        # whole install trees: every executable underneath is closed
+        r"%ProgramFiles(x86)%\Steam\steamapps\common",
+        r"%ProgramFiles%\Steam\steamapps\common",
+        r"\SteamLibrary\steamapps\common",
+        r"%ProgramFiles%\Epic Games",
+        r"%ProgramFiles(x86)%\Epic Games",
+        r"%ProgramFiles(x86)%\GOG Galaxy\Games",
+        r"%ProgramFiles%\EA Games",
+        r"%ProgramFiles(x86)%\Origin Games",
+        r"%ProgramFiles%\Ubisoft\Ubisoft Game Launcher\games",
+        r"%ProgramFiles(x86)%\Battle.net",
+        r"%LocalAppData%\Roblox",
+        r"%ProgramFiles(x86)%\Roblox",
+        r"%ProgramFiles%\WindowsApps\*game*",
+        r"%LocalAppData%\Packages\ROBLOXCORPORATION.ROBLOX",
+        r"\XboxGames",
+        r"\Minecraft Launcher",
+        r"%AppData%\.minecraft",
+        r"%LocalAppData%\Packages\Microsoft.MinecraftUWP",
     ],
 }
 
 DEFAULT_LIBRARY: dict = {"videos": [], "playlists": [], "channels": []}
+
+#: Keys whose defaults are a floor rather than a starting point. A rules file that
+#: predates a new entry gets it on the next update; entries it already has are
+#: never removed, so the live file can only ever be a superset of the defaults.
+GROW_ONLY = ("blocked_domains", "blocked_programs", "gray_domains")
+
+
+def sync_defaults(rules: dict) -> list[str]:
+    """Bring a live rules document up to the current defaults, in place.
+
+    Without this, anything added to :data:`DEFAULT_RULES` after installation is
+    dead code: ``rules.json`` is written once at install time and never
+    revisited, so a machine installed before ``blocked_programs`` existed has no
+    program rules at all and quietly launches every game on the disk.
+
+    Customisation survives: a key that is already present keeps its value, and
+    only the lists in :data:`GROW_ONLY` are merged item by item. Returns one
+    human-readable line per change, empty when nothing moved.
+    """
+    notes: list[str] = []
+    for key, default in DEFAULT_RULES.items():
+        if key not in rules:
+            rules[key] = json.loads(json.dumps(default))
+            notes.append(f"added {key}")
+            continue
+        current = rules[key]
+        if key in GROW_ONLY and isinstance(current, list):
+            have = set(current)
+            missing = [item for item in default if item not in have]
+            if missing:
+                current.extend(missing)
+                notes.append(f"{key}: +{len(missing)}")
+        elif key == "youtube" and isinstance(current, dict):
+            added = [name for name in default if name not in current]
+            for name in added:
+                current[name] = default[name]
+            if added:
+                notes.append(f"youtube: +{', '.join(added)}")
+    return notes
 
 
 def _read_json(path: Path, fallback: dict) -> dict:

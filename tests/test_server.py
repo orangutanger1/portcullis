@@ -86,13 +86,13 @@ class TestLibraryApi:
         fetch(base + "/api/library/add", {"url": VIDEO})
         assert VIDEO in store.ruleset().library.videos
 
-    def test_refuses_additions_during_focus_hours(self, service):
+    def test_accepts_additions_during_focus_hours(self, service):
         base, clock, store = service
         clock.set("10:00")
-        status, body, _ = fetch(base + "/api/library/add", {"url": VIDEO})
-        assert status == 403
-        assert "23:00" in json.loads(body)["error"]
-        assert store.ruleset().library.videos == frozenset()
+        status, _, _ = fetch(base + "/api/library/add", {"url": VIDEO})
+        assert status == 200
+        assert VIDEO in store.ruleset().library.videos
+        assert not store.ruleset().library.allows_video(VIDEO, clock())
 
     def test_rejects_input_with_no_video_in_it(self, service):
         base, clock, _ = service

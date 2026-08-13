@@ -58,7 +58,7 @@ _UI = """<!doctype html>
 </style></head><body><main>
 <h1>Library</h1>
 <div class="status" id="status"><span class="dot"></span><span id="statustext">\u2026</span></div>
-<p class="note" id="lockednote"></p>
+<p class="note" id="delaynote"></p>
 
 <h2>Videos</h2>
 <form id="addvideo"><input id="video" placeholder="Paste a YouTube link or video id" autocomplete="off">
@@ -76,7 +76,7 @@ so autoplay and the up-next queue keep working inside it. Re-run
 <em>Refresh all</em> after a course adds new lectures.</p>
 
 <h2>Channels</h2>
-<form id="addchannel"><input id="channel" placeholder="@handle or UC\u2026 channel id" autocomplete="off">
+<form id="addchannel"><input id="channel" placeholder="Paste a channel link, @handle, or UC\u2026 id" autocomplete="off">
 <button class="add">Add</button></form>
 <div class="err" id="cherr"></div>
 <ul id="channels"></ul>
@@ -121,14 +121,9 @@ function render(){
   st.className='status '+(S.focus?'shut':'open');
   document.getElementById('statustext').textContent =
     S.focus ? ('Gate is down \u2014 opens at '+(S.open_at||'?')) : 'Off hours \u2014 gate is up';
-  document.getElementById('lockednote').textContent = S.focus
-    ? 'The library is locked while the gate is down. You can still remove things.'
-    : 'The gate is up. Curate now \u2014 anything you add waits '+(S.delay_hours||24)
-      +'h before it will play.';
-  ['video','playlist','channel'].forEach(function(k){
-    document.getElementById(k).disabled=S.focus;});
-  [].forEach.call(document.querySelectorAll('button.add'),function(b){b.disabled=S.focus;});
-  document.getElementById('refresh').disabled=S.focus;
+  document.getElementById('delaynote').textContent =
+    'Add anything at any hour \u2014 it waits '+(S.delay_hours||24)
+    +'h before it will play. Removing is instant.';
 
   fill(document.getElementById('videos'), S.videos.map(function(v){
     return row('https://i.ytimg.com/vi/'+v.id+'/mqdefault.jpg', v.title||v.id,

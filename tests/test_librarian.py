@@ -10,23 +10,32 @@ OTHER = "aBcDeFgHiJk"
 
 
 class TestAddingDuringFocus:
-    def test_is_refused(self, store, clock):
-        clock.set("10:00")
-        with pytest.raises(Refused) as exc:
-            librarian.add_video(store, VIDEO, clock=clock)
-        assert "23:00" in str(exc.value)
+    """Adding is allowed at any hour. The delay, not the clock, is the defence."""
 
-    def test_leaves_the_library_untouched(self, store, clock):
+    def test_the_video_is_accepted(self, store, clock):
         clock.set("10:00")
-        with pytest.raises(Refused):
-            librarian.add_video(store, VIDEO, clock=clock)
-        assert store.ruleset().library.videos == frozenset()
+        librarian.add_video(store, VIDEO, clock=clock)
+        assert VIDEO in store.ruleset().library.videos
 
-    def test_applies_to_playlists_and_channels_too(self, store, clock):
+    def test_but_it_does_not_play_today(self, store, clock):
         clock.set("10:00")
-        for kind, value in (("playlists", "PLabc"), ("channels", "@veritasium")):
-            with pytest.raises(Refused):
-                librarian.add_collection(store, kind, value, clock=clock)
+        librarian.add_video(store, VIDEO, clock=clock)
+        library = store.ruleset().library
+        assert not library.allows_video(VIDEO, clock())
+        clock.advance(10)  # 20:00, same day, still inside focus hours
+        assert not store.ruleset().library.allows_video(VIDEO, clock())
+
+    def test_it_plays_once_the_delay_has_passed(self, store, clock):
+        clock.set("10:00")
+        librarian.add_video(store, VIDEO, clock=clock)
+        clock.advance(24)
+        assert store.ruleset().is_focus(clock()), "must be inside focus hours"
+        assert store.ruleset().library.allows_video(VIDEO, clock())
+
+    def test_channels_are_accepted_too(self, store, clock):
+        clock.set("10:00")
+        librarian.add_collection(store, "channels", "@veritasium", clock=clock)
+        assert "veritasium" in store.ruleset().library.channels
 
 
 class TestAddingOutsideFocus:
@@ -60,6 +69,27 @@ class TestAddingOutsideFocus:
         librarian.add_collection(store, "channels", "@Veritasium", clock=clock)
         assert store.ruleset().library.knows_channel("veritasium")
 
+    @pytest.mark.parametrize(
+        "pasted,token",
+        [
+            ("https://www.youtube.com/@Veritasium", "veritasium"),
+            ("https://www.youtube.com/@veritasium/videos", "veritasium"),
+            ("youtube.com/channel/UCHnyfMqiRRG1u-2MsSQLbXA", "uchnyfmqirrg1u-2mssqlbxa"),
+            ("https://www.youtube.com/c/3blue1brown", "3blue1brown"),
+            ("https://www.youtube.com/user/numberphile", "numberphile"),
+        ],
+    )
+    def test_accepts_pasted_channel_links(self, store, clock, pasted, token):
+        clock.set("23:30")
+        librarian.add_collection(store, "channels", pasted, clock=clock)
+        assert store.ruleset().library.knows_channel(token)
+
+    def test_rejects_a_youtube_link_that_is_not_a_channel(self, store, clock):
+        clock.set("23:30")
+        with pytest.raises(Refused):
+            librarian.add_collection(
+                store, "channels", "https://www.youtube.com/watch?v=" + VIDEO, clock=clock)
+
     def test_rejects_malformed_channels(self, store, clock):
         clock.set("23:30")
         with pytest.raises(Refused):
@@ -91,7 +121,7 @@ class TestState:
     def test_reports_the_gate(self, store, clock):
         clock.advance(MATURED)
         state = librarian.state(store, clock)
-        assert state["focus"] and state["locked"] and state["open_at"] == "23:00"
+        assert state["focus"] and state["open_at"] == "23:00"
 
     def test_reports_off_hours(self, store, clock):
         clock.set("23:30")

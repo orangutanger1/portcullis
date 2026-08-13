@@ -204,9 +204,9 @@ _JS = r"""
 
     if (!state.videos.length) {
       shelf.appendChild(el('p', 'pc-empty',
-        'Nothing here yet. Outside focus hours, open any video and press '
-        + '"Add to library" next to the title. Those are the videos that will '
-        + 'play while the gate is down.'));
+        'Nothing here yet. Open any video and press "Add to library" next to '
+        + 'the title. It waits out the delay, then plays here while the gate '
+        + 'is down.'));
       return shelf;
     }
     var grid = el('div', 'pc-grid');
@@ -270,9 +270,6 @@ _JS = r"""
     btn.classList.toggle('pc-in', saved);
     if (saved) {
       btn.textContent = 'In library';
-      btn.disabled = true;
-    } else if (state.focus) {
-      btn.textContent = 'Library locked until ' + (state.open_at || 'off hours');
       btn.disabled = true;
     } else {
       btn.textContent = '+ Add to library';

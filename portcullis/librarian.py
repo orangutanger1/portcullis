@@ -1,5 +1,7 @@
 """Library mutations, and the one rule that makes an allowlist mean anything:
-you cannot extend it while the gate is down.
+nothing you add plays today. Additions are accepted at any hour, but every new
+entry serves its delay before it becomes watchable, so curating never doubles as
+a way to reach something now.
 """
 
 from __future__ import annotations
@@ -9,7 +11,13 @@ import re
 
 from . import youtube_api
 from .config import Store
-from .rules import _PLAYLIST_ID, _VIDEO_ID, Library, extract_playlist_id
+from .rules import (
+    _PLAYLIST_ID,
+    _VIDEO_ID,
+    Library,
+    extract_channel_token,
+    extract_playlist_id,
+)
 
 
 DEFAULT_LIBRARY_DELAY_HOURS = 24
@@ -76,16 +84,7 @@ def state(store: Store, clock=None) -> dict:
         ],
         "playlist_videos": len(library.playlist_videos),
         "delay_hours": library_delay(store).total_seconds() / 3600,
-        "locked": focus,
     }
-
-
-def _require_open(store: Store, clock) -> None:
-    ruleset = store.ruleset()
-    now = _now(clock)
-    if ruleset.is_focus(now):
-        opens = ruleset.open_at(now) or "later"
-        raise Refused(f"The library is locked until {opens}.")
 
 
 def library_delay(store: Store) -> dt.timedelta:
@@ -113,7 +112,6 @@ def add_video(store: Store, video_id: str, title: str = "", channel: str = "", c
     video_id = (video_id or "").strip()
     if not _VIDEO_ID.match(video_id):
         raise Refused("That is not a YouTube video id.")
-    _require_open(store, clock)
     _, raw = store.raw()
     videos = [v for v in raw.get("videos", ()) if isinstance(v, str)]
     if video_id not in videos:
@@ -157,12 +155,11 @@ def add_collection(store: Store, kind: str, value: str, clock=None) -> dict:
         if not _PLAYLIST_ID.match(value):
             raise Refused("That is not a playlist link or id.")
     elif kind == "channels":
-        value = value.lstrip("@").lower()
+        value = extract_channel_token(value) or ""
         if not (_CHANNEL_ID_CI.match(value) or _HANDLE.match(value)):
-            raise Refused("Give a channel handle (@name) or a UC… channel id.")
+            raise Refused("Give a channel handle (@name), a UC… id, or a channel link.")
     else:
         raise Refused(f"unknown collection {kind!r}")
-    _require_open(store, clock)
 
     members: list[str] | None = None
     if kind == "playlists":
@@ -226,10 +223,9 @@ def remove_collection(store: Store, kind: str, value: str, clock=None) -> dict:
 def refresh_playlists(store: Store, clock=None) -> dict:
     """Re-resolve every allowlisted playlist.
 
-    Only meaningful outside focus hours: a playlist that gained videos during the
-    day must not silently widen the allowlist while the gate is down.
+    Safe at any hour: newly discovered videos are stamped like any other
+    addition, so a playlist that gained lectures cannot widen what plays today.
     """
-    _require_open(store, clock)
     _, raw = store.raw()
     expansion = dict(raw.get("playlist_videos") or {})
     meta = dict(raw.get("playlist_meta") or {})

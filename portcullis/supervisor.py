@@ -57,6 +57,8 @@ def enforcement_loop(
                     "down" if applied["focus"] else "up",
                     f", opens at {applied['open_at']}" if applied["open_at"] else "",
                 )
+            for pid, image, rule in applied["killed"]:
+                LOG.info("closed %s (pid %d) via rule %s", image, pid, rule)
         except Exception:  # keep the loop alive; a bad edit must not disarm us
             LOG.exception("enforcement pass failed")
         stop.wait(ENFORCE_INTERVAL)

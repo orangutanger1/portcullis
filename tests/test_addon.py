@@ -265,14 +265,17 @@ class TestInternalEndpoints:
             assert payload["focus"] is True
             assert payload["videos"][0]["id"] == VIDEO
 
-    def test_add_is_refused_during_focus(self, addon, clock):
+    def test_add_succeeds_during_focus_but_does_not_unlock_it(self, store, clock):
         clock.set("10:00")
-        f = flow(path="/__portcullis/library/add", method="POST",
-                 accept="application/json",
-                 content=json.dumps({"id": OTHER, "title": "t"}).encode())
-        addon.request(f)
-        assert f.response.status_code == 403
-        assert json.loads(f.response.content)["ok"] is False
+        with taddons.context():
+            addon = Portcullis(store, clock)
+            f = flow(path="/__portcullis/library/add", method="POST",
+                     accept="application/json",
+                     content=json.dumps({"id": OTHER, "title": "t"}).encode())
+            addon.request(f)
+            assert f.response.status_code == 200
+            assert OTHER in store.ruleset().library.videos
+            assert not store.ruleset().library.allows_video(OTHER, clock())
 
     def test_add_succeeds_outside_focus(self, store, clock):
         clock.set("23:30")

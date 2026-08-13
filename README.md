@@ -14,13 +14,18 @@ Portcullis moves enforcement out of the browser and removes the off switch.
 - **Every browser is covered.** Chrome, Edge, Firefox, Brave, a portable build you
   downloaded five minutes ago, incognito windows, brand-new profiles, and the
   in-app browser inside Discord. There is no extension to remove.
+- **Installed games are closed too, not just their websites.** Blocking
+  `store.steampowered.com` does nothing to the copy of Steam already on the
+  disk, so blocked executables are refused before they launch and killed if they
+  are already running.
 - **No password, no unlock button.** The gate is on a schedule. Outside the
   schedule everything is open. Inside it, nothing negotiates.
 - **Killing it makes things worse, not better.** Blocked domains are routed to a
   local proxy. If that proxy is not running, those domains do not load at all.
   Shutting Portcullis down does not free YouTube; it breaks it.
 - **No instant uninstall.** Removal is a request with a 48-hour timer on it.
-- **Nothing you add tonight plays tomorrow.** New library entries wait 24 hours.
+- **Nothing you add plays today.** Add whenever you like; every new library entry
+  waits 24 hours before it will play.
 - **YouTube still works for what you actually wanted it for.** The home feed,
   Shorts, sidebar recommendations and end screens are gone permanently. During
   focus hours only videos, playlists and channels you curated in advance play.
@@ -30,32 +35,73 @@ Portcullis moves enforcement out of the browser and removes the off switch.
 Needs Administrator once, and Python 3.10 or newer.
 
 ```bat
-:: 1. put the source somewhere on the Windows filesystem
-xcopy /E /I \\wsl.localhost\Ubuntu\home\myen\idea7 C:\portcullis-src
+:: 1. put the source somewhere on the Windows filesystem. The share name is the
+::    registered distro, which is not always plain "Ubuntu" -- check with `wsl -l -q`.
+xcopy /E /I \\wsl.localhost\Ubuntu-22.04\home\myen\portcullis\portcullis C:\portcullis-src\portcullis
 
-:: 2. open an Administrator terminal (Win+X, "Terminal (Admin)"), then
+:: 2. install (any terminal -- it raises its own UAC prompt)
 cd C:\portcullis-src
 python -m portcullis.install install
 
 :: 3. restart your browsers
 ```
 
+Copy only the `portcullis` package, not the repo root -- a Linux `.venv` is 135 MB
+of unusable bytes over a slow 9P mount.
+
 The installer copies itself to `C:\ProgramData\Portcullis`, builds its own Python
 environment there, generates and trusts a local certificate authority, writes the
-browser policies, locks the configuration to Administrators, and registers a
-SYSTEM scheduled task that starts at boot and restarts itself if it dies. After
-that, `C:\portcullis-src` can be deleted — it is not the running copy.
+browser policies, locks the configuration to Administrators, registers a SYSTEM
+scheduled task that starts at boot and restarts itself if it dies, and drops a
+`portcullis` command on your PATH. It also remembers which checkout it was
+installed from, in `C:\ProgramData\Portcullis\source.txt`.
+
+### Updating after a code change
+
+The scheduled task runs the *copy* under `C:\ProgramData\Portcullis`, so editing
+the source changes nothing until the copy is replaced. From **any** terminal, in
+**any** directory (a new one, so it picks up the PATH entry):
+
+```bat
+portcullis update
+```
+
+That is the whole thing. It asks for Administrator itself through UAC, re-copies
+the code from the remembered checkout, regenerates the PAC, and restarts the
+task. The certificate, the library and the browser policy are left alone.
+Hard-refresh the library page (Ctrl+F5) afterwards; the old HTML is usually cached.
+
+`rules.json` is written once, at install time, so an update also folds in
+defaults it predates: any key it is missing outright, and any domain or program
+the shipped defaults list and it does not. Nothing is ever taken away, and a
+value you changed by hand — the schedule, the delays, the YouTube switches — is
+never touched. That means the blocklists only grow: to drop one of the defaults,
+delete it from `portcullis/config.py` or `portcullis/blocklist.py` in the
+checkout, because removing it from `rules.json` alone lasts until the next
+update.
+
+To update straight from the WSL working tree and skip the `xcopy` step entirely,
+name it once — it is remembered from then on:
+
+```bat
+portcullis update --source \\wsl.localhost\Ubuntu-22.04\home\myen\portcullis
+```
+
+Every other command works the same way: `portcullis status`, `portcullis
+decommission`, `portcullis uninstall`. `python -m portcullis.install <command>`
+from the checkout still works and is identical. Pass `--no-elevate` to get a
+plain error instead of a UAC prompt.
 
 Check on it any time (no elevation needed):
 
 ```bat
-python -m portcullis.install status
+portcullis status
 ```
 
 ```
 gate       DOWN
 opens at   23:00
-blocked    54 domains
+blocked    1890 domains
 library    3 videos, 2 playlists (41 videos), 1 channels
 exit       none pending
 task       registered
@@ -72,8 +118,9 @@ working and only slow, deliberate ones remain.
 | Layer | Does | Survives |
 | --- | --- | --- |
 | `hosts` file | Coarse domain blocking during focus hours | Every process on the machine, even with Portcullis dead |
-| Machine policy (`HKLM`) | Forces the proxy on, pins DNS-over-HTTPS off, blocks Shorts by URL | Every profile, incognito, portable installs |
+| Machine policy (`HKLM`) | Forces the proxy on, pins DNS-over-HTTPS off, blocks Shorts by URL, refuses blocked executables at launch | Every profile, incognito, portable installs |
 | Local filtering proxy | Schedule logic, YouTube surgery, per-video allowlist | Reacts instantly; restarts within 5 s if killed |
+| Program reaper | Kills blocked executables the launch hook cannot name | Renamed and portable copies, whole install trees |
 
 A static PAC file routes only the blocklist and YouTube to the proxy. Everything
 else — your bank, your work, your email — goes direct, is never decrypted, and is
@@ -106,12 +153,12 @@ posted *and everything it posts in future*, so prefer playlists where you can.
 Ownership is checked against the video's actual owner, not against the channels
 named in the sidebar.
 
-**The library can only be extended while the gate is up, and new entries wait 24
-hours before they will play.** Curation happens in the evening, when judgement is
-at its worst; without the delay the allowlist would just move the impulse a few
-hours earlier. A video queued tonight is watchable the morning after next, and
-the block page tells you exactly when. Refreshing a playlist starts the wait only
-for genuinely new lectures, so a course you have been following does not reset.
+**You can add at any hour, but nothing you add plays for 24 hours.** The delay is
+the whole mechanism: it does not matter whether you curate at midnight or at 2pm,
+because either way the thing you just queued is unavailable for the rest of
+today. A video added now is watchable the same time tomorrow, and the block page
+tells you exactly when. Refreshing a playlist starts the wait only for genuinely
+new lectures, so a course you have been following does not reset.
 
 Removing entries is always allowed — shrinking an allowlist is never a bypass.
 During focus hours the YouTube homepage is replaced by your library, so the
@@ -130,6 +177,7 @@ within five seconds; no restart needed.
   ],
   "blocked_domains": ["tiktok.com", "reddit.com", "..."],
   "gray_domains": ["youtube.com", "youtu.be"],
+  "blocked_programs": ["steam.exe", "%ProgramFiles(x86)%\\Steam\\steamapps\\common"],
   "decommission_delay_hours": 48,
   "library_delay_hours": 24,
   "youtube": {
@@ -150,26 +198,82 @@ A window whose `end` is not after its `start` wraps past midnight, so
 `22:00`–`02:00` works. Subdomains are matched automatically: `reddit.com` covers
 `old.reddit.com`.
 
+`blocked_domains` ships with about 1900 entries. Fifty-odd are the obvious
+social, streaming and browser-game names; the rest are generated in
+`portcullis/blocklist.py` from the three public "where do I find media" indexes
+— the r/Piracy megathread, `fmhy.net/video` and `everythingmoe.com` — reduced to
+registrable domains against the Public Suffix List. Deliberately left out:
+developer tooling, package registries, OS and hardware vendors, messaging,
+ad blockers, general-purpose players and archivers, and public reference sites.
+Those appear on the same indexes, and blocking them breaks work rather than a
+habit.
+
 `surgical_outside_focus` keeps the feed, Shorts and recommendations gone around
 the clock while leaving all content reachable outside focus hours. That is the
 Unhook behaviour, with no toggle.
+
+## Blocking installed games
+
+`blocked_programs` in `rules.json`. Two kinds of entry:
+
+```json
+"blocked_programs": [
+  "steam.exe",
+  "ppsspp*.exe",
+  "%ProgramFiles(x86)%\\Steam\\steamapps\\common",
+  "\\SteamLibrary\\steamapps\\common"
+]
+```
+
+**A bare file name** (globs allowed) is registered as that image's *debugger* in
+Image File Execution Options, so Windows starts a refusal dialog instead of the
+program. Nothing runs — not the game, not its anti-cheat, not its updater — and
+like the hosts file this keeps working with Portcullis dead. The hook is only
+present during focus hours.
+
+**Anything containing a path separator** matches anywhere in the executable's
+full path. Naming a library directory therefore closes every title inside it,
+including ones installed after you wrote the rule, which is what you want for
+`steamapps\common` or `\XboxGames`. A wildcard globs, still as a substring. Path
+rules cannot be hooked pre-launch — the registry key is named after a file, not a
+directory — so they are enforced by the reaper instead: within five seconds of
+starting, the process is terminated.
+
+Environment variables in `%NAME%` form are expanded, and an unknown name is left
+literal rather than matching everything. The per-user ones — `%LocalAppData%`,
+`%AppData%`, `%UserProfile%` — expand to *every* profile on the machine
+(`C:\Users\*\AppData\Local`) rather than to the caller's. Enforcement runs as
+SYSTEM, where those variables point at a service profile under `C:\Windows`, so
+resolving them literally would silently match nothing.
+
+The defaults cover the major launchers, the standard Steam/Epic/GOG/EA/Ubisoft
+install trees, everything under `C:\XboxGames` (where the Xbox app and Game Pass
+put their titles, Roblox and both editions of Minecraft included), and the common
+emulators. Java Minecraft runs as `javaw.exe`, so it is caught by its location
+rather than its name. A short list of system-critical images can never be killed,
+whatever the rules say, and neither can Portcullis itself.
+
+Unsaved progress dies with the process. That is the intended cost; if it is the
+wrong cost for a particular title, take it out of the list in the evening, when
+the decision is cheap.
 
 ## Getting rid of it
 
 There is no instant uninstall. Removal is a request with a timer:
 
 ```bat
-python -m portcullis.install decommission          :: starts a 48-hour timer
-python -m portcullis.install cancel-decommission   :: changed your mind
+portcullis decommission          :: starts a 48-hour timer
+portcullis cancel-decommission   :: changed your mind
 ```
 
 The gate keeps working the whole time. When the timer matures the supervisor
-removes the hosts entries, the browser policies, the certificate and its own
-scheduled task, then exits. `uninstall` refuses to run until that has happened:
+removes the hosts entries, the browser policies, the program hooks, the
+certificate and its own scheduled task, then exits. `uninstall` refuses to run
+until that has happened:
 
 ```bat
-python -m portcullis.install uninstall           :: keeps rules and library
-python -m portcullis.install uninstall --purge   :: deletes them too
+portcullis uninstall           :: keeps rules and library
+portcullis uninstall --purge   :: deletes them too
 ```
 
 The delay is enforced by the SYSTEM process, not by the account asking for it.
@@ -261,7 +365,7 @@ mechanism.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest              # 217 tests
+.venv/bin/python -m pytest              # 246 tests
 PORTCULLIS_HOME=/tmp/pc .venv/bin/python -m portcullis --verbose --no-enforce
 ```
 

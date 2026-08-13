@@ -7,8 +7,10 @@ the entire policy surface is testable without Windows, a browser, or a network.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from typing import Iterable, Literal
 from urllib.parse import parse_qs, urlsplit
 
@@ -180,6 +182,125 @@ class DomainSet:
     def __contains__(self, host: str) -> bool:
         return self.match(host) is not None
 
+
+
+# --------------------------------------------------------------------------- #
+# Programs
+# --------------------------------------------------------------------------- #
+
+
+#: Per-user variables, mapped to a pattern covering every profile on the machine.
+#: The reaper runs as SYSTEM, where ``%LocalAppData%`` is the service profile under
+#: ``C:\Windows``, so expanding these against the environment would silently match
+#: nothing -- a rule naming a game in the user's AppData would never fire.
+_USER_SCOPED = {
+    "userprofile": r"\Users\*",
+    "homepath": r"\Users\*",
+    "localappdata": r"\Users\*\AppData\Local",
+    "appdata": r"\Users\*\AppData\Roaming",
+}
+
+
+def _expand_one(name: str) -> str | None:
+    scoped = _USER_SCOPED.get(name.lower())
+    if scoped is not None:
+        return os.environ.get("SystemDrive", "C:") + scoped
+    return os.environ.get(name)
+
+
+def _expand_vars(value: str) -> str:
+    """Expand ``%NAME%``, leaving unknown names alone.
+
+    ``os.path.expandvars`` only understands ``$NAME`` on POSIX, and rules are
+    written for Windows but parsed (and tested) anywhere.
+    """
+    return re.sub(
+        r"%([A-Za-z_][A-Za-z0-9_()\s]*)%",
+        lambda m: _expand_one(m.group(1)) or m.group(0),
+        value,
+    )
+
+
+def normalize_program(value: str) -> str:
+    """Case-fold and slash-fold so Windows paths compare sanely everywhere."""
+    return _expand_vars((value or "").strip()).replace("\\", "/").strip("/").lower()
+
+
+def is_path_rule(value: str) -> bool:
+    """Whether an entry addresses a location rather than an image name.
+
+    Decided before the leading separator is stripped, so a top-level directory
+    like ``\\XboxGames`` stays a path rule instead of collapsing into a file name
+    that can never match.
+    """
+    expanded = _expand_vars((value or "").strip())
+    return "/" in expanded or "\\" in expanded
+
+
+class ProgramSet:
+    """Matches an executable against the blocked-program rules.
+
+    Two kinds of entry, told apart by whether they contain a separator:
+
+    ``steam.exe``, ``*launcher.exe``
+        matched, with globbing, against the file name alone. These are also the
+        only entries that can be enforced pre-launch, since the platform's
+        per-image hooks are keyed by file name.
+    ``C:\\Program Files (x86)\\Steam\\steamapps\\common``
+        matched anywhere in the whole path, so naming an install directory blocks
+        every executable under it -- including games installed after the rule was
+        written. A wildcard in the entry globs, still as a substring, which is
+        what makes ``C:\\Users\\*\\AppData\\Local\\Roblox`` cover every profile.
+    """
+
+    __slots__ = ("_names", "_paths")
+
+    def __init__(self, programs: Iterable[str] = ()) -> None:
+        names: list[str] = []
+        paths: list[str] = []
+        for raw in programs:
+            entry = normalize_program(raw)
+            if not entry:
+                continue
+            (paths if is_path_rule(raw) else names).append(entry)
+        self._names = tuple(sorted(set(names)))
+        self._paths = tuple(sorted(set(paths)))
+
+    def __bool__(self) -> bool:
+        return bool(self._names or self._paths)
+
+    def __iter__(self):
+        return iter(self._names + self._paths)
+
+    def __len__(self) -> int:
+        return len(self._names) + len(self._paths)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """Bare file-name entries, in the form the launch hook needs."""
+        return self._names
+
+    def match(self, image: str) -> str | None:
+        """Return the entry that blocks ``image`` (a path or a bare name)."""
+        image = normalize_program(image)
+        if not image:
+            return None
+        base = image.rsplit("/", 1)[-1]
+        for entry in self._names:
+            if base == entry or fnmatch(base, entry):
+                return entry
+        for entry in self._paths:
+            hit = fnmatch(image, f"*{entry}*") if _has_glob(entry) else entry in image
+            if hit:
+                return entry
+        return None
+
+    def __contains__(self, image: str) -> bool:
+        return self.match(image) is not None
+
+
+def _has_glob(entry: str) -> bool:
+    return any(ch in entry for ch in "*?[")
 
 # --------------------------------------------------------------------------- #
 # YouTube
@@ -387,6 +508,27 @@ def extract_playlist_id(value: str) -> str | None:
     return None
 
 
+def extract_channel_token(value: str) -> str | None:
+    """Accept a handle, a channel id, or any YouTube channel URL.
+
+    Returns the bare token the library matches on (``Library._channel_key``):
+    the handle without ``@``, or the ``/channel/``, ``/c/``, ``/user/`` segment.
+    """
+    value = (value or "").strip()
+    if not value:
+        return None
+    if "/" not in value:
+        return value.lstrip("@").lower() or None
+    parts = urlsplit(value if "://" in value else "https://" + value)
+    path = parts.path or "/"
+    if path.startswith("/@"):
+        return path[2:].split("/")[0].lower() or None
+    for prefix in _YT_CHANNEL_PREFIXES:
+        if path.startswith(prefix):
+            return path[len(prefix):].split("/")[0].lower() or None
+    return None
+
+
 def _pending(library: Library, key: str, now: dt.datetime, what: str, inject: bool) -> Decision:
     """Refusal message for something in the library that has not matured."""
     when = library.unlocks_at(key)
@@ -512,6 +654,7 @@ class Ruleset:
     blocked: DomainSet
     gray: DomainSet
     youtube: YouTubePolicy
+    programs: ProgramSet = field(default_factory=ProgramSet)
     library: Library = field(default_factory=Library)
 
     @classmethod
@@ -523,6 +666,7 @@ class Ruleset:
             blocked=DomainSet(rules.get("blocked_domains", ())),
             gray=DomainSet(rules.get("gray_domains", ())),
             youtube=YouTubePolicy.parse(rules.get("youtube")),
+            programs=ProgramSet(rules.get("blocked_programs", ())),
             library=Library.parse(library if library is not None else rules.get("library")),
         )
 
@@ -542,6 +686,16 @@ class Ruleset:
 
     def open_at(self, now: dt.datetime) -> str | None:
         return self.schedule.open_at(now)
+
+    def program_blocked(self, image: str, now: dt.datetime) -> str | None:
+        """The rule that closes ``image`` right now, or ``None``.
+
+        ``image`` is a full executable path where one is available and a bare
+        file name otherwise; path rules simply cannot fire on the latter.
+        """
+        if not self.is_focus(now):
+            return None
+        return self.programs.match(image)
 
     def decide(self, url: str, now: dt.datetime) -> Decision:
         """Decide a full URL. The proxy uses the finer-grained entry points."""

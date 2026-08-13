@@ -1,4 +1,4 @@
-"""Windows-side enforcement: PAC, machine policy, hosts file.
+"""Windows-side enforcement: PAC, machine policy, hosts file, program hooks.
 
 Every operation is idempotent and safe to re-run on a short loop; the supervisor
 re-asserts the whole state every few seconds so a hand edit is undone quickly.
@@ -14,6 +14,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from . import programs
 from .config import PROXY_PORT, SERVER_PORT, Paths
 from .rules import Ruleset
 
@@ -245,6 +246,7 @@ class Enforcer:
         self._pac_cache: str | None = None
         self._focus_cache: bool | None = None
         self._policy_applied = False
+        self._ifeo_applied = False
 
     def pac_for(self, ruleset: Ruleset) -> str:
         script = pac_script(ruleset)
@@ -255,6 +257,20 @@ class Enforcer:
             except OSError:
                 pass
         return script
+
+    def apply_programs(self, ruleset: Ruleset, focus: bool, now: dt.datetime) -> list:
+        """Hook blocked images pre-launch, and kill what is already running.
+
+        The hook is asserted only during focus hours, so a game that is merely
+        installed stays launchable the rest of the day.
+        """
+        names = ruleset.programs.names if focus else ()
+        if names or self._ifeo_applied:
+            programs.apply_ifeo(names)
+            self._ifeo_applied = bool(names)
+        if not focus:
+            return []
+        return programs.reap(ruleset, now)
 
     def apply(self, ruleset: Ruleset, now: dt.datetime) -> dict:
         focus = ruleset.is_focus(now)
@@ -270,4 +286,10 @@ class Enforcer:
         else:
             # Cheap guard against someone editing hosts mid-window.
             changed = apply_hosts(ruleset, focus)
-        return {"focus": focus, "hosts_changed": changed, "open_at": ruleset.open_at(now)}
+        killed = self.apply_programs(ruleset, focus, now)
+        return {
+            "focus": focus,
+            "hosts_changed": changed,
+            "open_at": ruleset.open_at(now),
+            "killed": killed,
+        }

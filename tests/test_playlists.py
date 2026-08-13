@@ -132,11 +132,12 @@ class TestAddingPlaylists:
             librarian.add_collection(store, "playlists", "PLmissing", clock=clock)
         assert store.ruleset().library.playlists == frozenset()
 
-    def test_is_refused_during_focus_without_touching_the_network(self, store, clock, stub_fetch):
+    def test_is_accepted_during_focus_but_does_not_play_today(self, store, clock, stub_fetch):
         clock.set("10:00")
-        with pytest.raises(librarian.Refused):
-            librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
-        assert stub_fetch == [], "must not fetch before checking the schedule"
+        librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
+        library = store.ruleset().library
+        assert PLAYLIST in library.playlists
+        assert not library.allows_playlist(PLAYLIST, clock())
 
     def test_removal_drops_the_expansion_too(self, store, clock, stub_fetch):
         clock.set("23:30")
@@ -164,10 +165,16 @@ class TestRefresh:
         clock.advance(MATURED)
         assert store.ruleset().library.allows_video(STRANGER, clock())
 
-    def test_is_refused_during_focus(self, store, clock, stub_fetch):
+    def test_new_lectures_found_during_focus_still_wait(self, store, clock, monkeypatch):
         clock.set("10:00")
-        with pytest.raises(librarian.Refused):
-            librarian.refresh_playlists(store, clock)
+        monkeypatch.setattr(youtube_api, "fetch_playlist_videos", lambda pid: [MEMBER])
+        librarian.add_collection(store, "playlists", PLAYLIST, clock=clock)
+        clock.advance(24)
+        monkeypatch.setattr(youtube_api, "fetch_playlist_videos", lambda pid: [MEMBER, STRANGER])
+        librarian.refresh_playlists(store, clock)
+        library = store.ruleset().library
+        assert library.allows_video(MEMBER, clock()), "existing lecture keeps its stamp"
+        assert not library.allows_video(STRANGER, clock()), "new lecture starts its own wait"
 
     def test_a_failing_playlist_does_not_wipe_the_others(self, store, clock, monkeypatch):
         clock.set("23:30")
